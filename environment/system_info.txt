@@ -1,0 +1,40 @@
+=== Date ===
+2026-10-24T11:45:09-04:00
+
+=== Operating system ===
+PRETTY_NAME="Ubuntu 24.04.3 LTS"
+NAME="Ubuntu"
+VERSION_ID="24.04"
+VERSION="24.04.3 LTS (Noble Numbat)"
+VERSION_CODENAME=noble
+ID=ubuntu
+ID_LIKE=debian
+HOME_URL="https://www.ubuntu.com/"
+SUPPORT_URL="https://help.ubuntu.com/"
+BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"
+PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"
+UBUNTU_CODENAME=noble
+LOGO=ubuntu-logo
+
+=== CPU ===
+12
+
+=== Memory ===
+               total        used        free      shared  buff/cache   available
+Mem:            27Gi       613Mi        26Gi       3.5Mi       121Mi        26Gi
+Swap:          8.0Gi          0B       8.0Gi
+
+=== Storage ===
+Filesystem      Size  Used Avail Use% Mounted on
+/dev/sdd       1007G  114G  843G  12% /
+
+=== Software ===
+git version 2.43.0
+Python 3.12.3
+R version 4.3.3 (2024-02-29) -- "Angel Food Cake"
+Copyright (C) 2024 The R Foundation for Statistical Computing
+bedtools v2.31.1
+bgzip (htslib) 1.19
+Copyright (C) 2023 Genome Research Ltd.
+tabix (htslib) 1.19
+Copyright (C) 2023 Genome Research Ltd.
