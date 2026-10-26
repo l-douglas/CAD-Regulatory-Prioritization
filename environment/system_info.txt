@@ -38,3 +38,12 @@ bgzip (htslib) 1.19
 Copyright (C) 2023 Genome Research Ltd.
 tabix (htslib) 1.19
 Copyright (C) 2023 Genome Research Ltd.
+
+R environment update (2026-10-26)
+- Default WSL R: 4.5.2
+- Default R executable: /usr/local/bin/R
+- Default Rscript executable: /usr/local/bin/Rscript
+- Version-specific installation: /opt/R/4.5.2
+- R library path: /opt/R/4.5.2/lib/R/library
+- Previous Ubuntu R: 4.3.3 at /usr/bin/R
+- Windows R: 4.5.2 (Windows RStudio environment; separate from WSL)
