@@ -75,6 +75,9 @@ sample_metadata <- data.frame(
   replicate = c(
     1, 2, 3, 1, 2, 3
   ),
+  macs2_d = c(
+    98, 105, 98, 108, 107, 100
+  ),
   stringsAsFactors = FALSE
 )
 
@@ -83,6 +86,7 @@ sample_metadata <- data.frame(
 
 summary_list <- list()
 chromosome_list <- list()
+width_list <- list()
 
 for (i in seq_along(peak_files)) {
   
@@ -195,6 +199,24 @@ for (i in seq_along(peak_files)) {
       )
   )
   
+  # Peak width distribution
+  peak_widths <- peaks$end - peaks$start + 1
+  
+  # Retain individual peak widths for visualization
+  width_list[[sample_id]] <- data.frame(
+    sample_id = sample_id,
+    peak_width = peak_widths,
+    stringsAsFactors = FALSE
+  )
+  width_summary <- data.frame(
+    mean_peak_width = mean(peak_widths, na.rm = TRUE),
+    median_peak_width = median(peak_widths, na.rm = TRUE),
+    sd_peak_width = sd(peak_widths, na.rm = TRUE),
+    iqr_peak_width = IQR(peak_widths, na.rm = TRUE),
+    minimum_peak_width = min(peak_widths, na.rm = TRUE),
+    maximum_peak_width = max(peak_widths, na.rm = TRUE)
+  )
+  
   # Statistical field checks
   qvalue_minus_one <- sum(
     peaks[["-log10(qvalue)"]] == -1,
@@ -240,6 +262,12 @@ for (i in seq_along(peak_files)) {
     chromosome_count = length(unique(peaks$chr)),
     minimum_start = min(peaks$start, na.rm = TRUE),
     maximum_end = max(peaks$end, na.rm = TRUE),
+    mean_peak_width = width_summary$mean_peak_width,
+    median_peak_width = width_summary$median_peak_width,
+    sd_peak_width = width_summary$sd_peak_width,
+    iqr_peak_width = width_summary$iqr_peak_width,
+    minimum_peak_width = width_summary$minimum_peak_width,
+    maximum_peak_width = width_summary$maximum_peak_width,
     length_mismatches = length_mismatches,
     invalid_intervals = invalid_intervals,
     summit_outside_interval = summit_outside_interval,
@@ -283,9 +311,166 @@ chromosome_distribution <- do.call(
   chromosome_list
 )
 
+peak_width_data <- do.call(
+  rbind,
+  width_list
+)
+
+# Add MACS2 estimated fragment length to individual peak data
+
+peak_width_data$macs2_d <- sample_metadata$macs2_d[
+  match(
+    peak_width_data$sample_id,
+    sample_metadata$sample_id
+  )
+]
+
+# Define peak-width categories relative to MACS2 d
+
+peak_width_data$width_category <- ifelse(
+  peak_width_data$peak_width == peak_width_data$macs2_d,
+  "At minimum",
+  ifelse(
+    peak_width_data$peak_width <= 1.1 * peak_width_data$macs2_d,
+    "Near minimum",
+    "Above minimum"
+  )
+)
+
+# Summarize peak widths relative to MACS2 minimum length
+
+macs2_width_summary <- do.call(
+  rbind,
+  lapply(
+    split(peak_width_data, peak_width_data$sample_id),
+    function(sample_data) {
+      
+      total <- nrow(sample_data)
+      
+      data.frame(
+        sample_id = unique(sample_data$sample_id),
+        macs2_d = unique(sample_data$macs2_d),
+        total_peaks = total,
+        
+        at_minimum = sum(
+          sample_data$width_category == "At minimum"
+        ),
+        
+        near_minimum = sum(
+          sample_data$width_category == "Near minimum"
+        ),
+        
+        above_minimum = sum(
+          sample_data$width_category == "Above minimum"
+        ),
+        
+        proportion_at_minimum = mean(
+          sample_data$width_category == "At minimum"
+        ),
+        
+        proportion_near_minimum = mean(
+          sample_data$width_category == "Near minimum"
+        ),
+        
+        proportion_above_minimum = mean(
+          sample_data$width_category == "Above minimum"
+        ),
+        
+        stringsAsFactors = FALSE
+      )
+    }
+  )
+)
+
+print(macs2_width_summary)
+
+# Investigate concentration of narrow peaks
+
+narrow_peak_summary <- do.call(
+  rbind,
+  lapply(
+    split(peak_width_data, peak_width_data$sample_id),
+    function(sample_data) {
+      
+      widths <- sample_data$peak_width
+      
+      data.frame(
+        sample_id = unique(sample_data$sample_id),
+        total_peaks = length(widths),
+        exactly_100bp = sum(widths == 100),
+        proportion_exactly_100bp = mean(widths == 100),
+        at_or_below_100bp = sum(widths <= 100),
+        proportion_at_or_below_100bp = mean(widths <= 100),
+        proportion_at_or_below_150bp = mean(widths <= 150),
+        stringsAsFactors = FALSE
+      )
+    }
+  )
+)
+
+print(narrow_peak_summary)
+
+# Examine exact peak-width frequencies from 90–150 bp
+
+narrow_width_frequencies <- do.call(
+  rbind,
+  lapply(
+    split(peak_width_data, peak_width_data$sample_id),
+    function(sample_data) {
+      
+      widths <- sample_data$peak_width
+      
+      data.frame(
+        sample_id = unique(sample_data$sample_id),
+        peak_width = 90:150,
+        peak_count = tabulate(
+          widths[widths >= 90 & widths <= 150] - 89,
+          nbins = 61
+        )
+      )
+    }
+  )
+)
+
+print(
+  subset(
+    narrow_width_frequencies,
+    peak_count > 0
+  )
+)
+
+peak_width_quantiles <- do.call(
+  rbind,
+  lapply(
+    split(peak_width_data, peak_width_data$sample_id),
+    function(sample_data) {
+      
+      data.frame(
+        sample_id = unique(sample_data$sample_id),
+        t(
+          quantile(
+            sample_data$peak_width,
+            probs = c(0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99)
+          )
+        ),
+        row.names = NULL
+      )
+    }
+  )
+)
+
+print(peak_width_quantiles)
+
 rownames(peak_summary) <- NULL
 rownames(chromosome_distribution) <- NULL
+rownames(peak_width_data) <- NULL
 
+peak_width_data$preparation_group <- sample_metadata$preparation_group[
+  match(
+    peak_width_data$sample_id,
+    sample_metadata$sample_id
+  )
+]
 
 # 6. Save output tables --------------------------------------
 
@@ -301,8 +486,78 @@ write.csv(
   row.names = FALSE
 )
 
+write.csv(
+  macs2_width_summary,
+  file.path(output_dir, "atac_macs2_width_summary.csv"),
+  row.names = FALSE
+)
 
 # 7. Report completion ---------------------------------------
+
+# 7. Visualize peak-width distributions -----------------------
+
+library(ggplot2)
+
+# Histogram of peak widths
+peak_width_histogram <- ggplot(
+  peak_width_data,
+  aes(x = peak_width)
+) +
+  geom_histogram(
+    bins = 50,
+    color = "black"
+  ) +
+  scale_x_log10() +
+  facet_wrap(
+    ~ sample_id,
+    ncol = 2
+  ) +
+  labs(
+    title = "ATAC-seq Peak Width Distributions",
+    x = "Peak width (bp, log10 scale)",
+    y = "Number of peaks"
+  ) +
+  theme_bw()
+
+ggsave(
+  file.path(
+    project_root,
+    "results/figures/atac_peak_width_histograms.png"
+  ),
+  peak_width_histogram,
+  width = 10,
+  height = 12,
+  dpi = 300
+)
+
+
+# Boxplot of peak widths
+peak_width_boxplot <- ggplot(
+  peak_width_data,
+  aes(
+    x = sample_id,
+    y = peak_width
+  )
+) +
+  geom_boxplot() +
+  scale_y_log10() +
+  labs(
+    title = "ATAC-seq Peak Width Comparison",
+    x = "Sample",
+    y = "Peak width (bp, log10 scale)"
+  ) +
+  theme_bw()
+
+ggsave(
+  file.path(
+    project_root,
+    "results/figures/atac_peak_width_boxplot.png"
+  ),
+  peak_width_boxplot,
+  width = 9,
+  height = 6,
+  dpi = 300
+)
 
 cat("\n========================================\n")
 cat("ATAC-seq peak characterization complete\n")
