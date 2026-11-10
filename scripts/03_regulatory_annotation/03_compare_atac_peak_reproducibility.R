@@ -13,11 +13,20 @@
 # ============================================================
 
 
-# 1. Project setup --------------------------------------------
+# 1. Project setup -------------------------------------------------------------
 
 project_root <- normalizePath(".", winslash = "/", mustWork = TRUE)
 
-# 2. Sample metadata ------------------------------------------
+# Load required packages
+library(GenomicRanges)
+library(IRanges)
+library(igraph)
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(patchwork)
+
+# 2. Sample metadata -----------------------------------------------------------
 
 sample_metadata <- data.frame(
   sample_id = c(
@@ -31,7 +40,7 @@ sample_metadata <- data.frame(
 print(sample_metadata)
 
 
-# 3. Input file paths -----------------------------------------
+# 3. Input file paths ----------------------------------------------------------
 
 peak_dir <- file.path(
   project_root,
@@ -68,7 +77,7 @@ if (!all(sample_metadata$file_exists)) {
 }
 
 
-# 4. Load ATAC-seq peak data ----------------------------------
+# 4. Load ATAC-seq peak data ---------------------------------------------------
 
 peak_data <- vector("list", nrow(sample_metadata))
 
@@ -97,7 +106,7 @@ for (i in seq_len(nrow(sample_metadata))) {
 }
 
 
-# 5. Inspect imported peak data -------------------------------
+# 5. Inspect imported peak data ------------------------------------------------
 
 # Examine the first sample
 str(peak_data[[1]])
@@ -109,7 +118,7 @@ head(peak_data[[1]])
 lapply(peak_data, names)
 
 
-# 6. Prepare peak intervals ------------------------------------
+# 6. Prepare peak intervals ----------------------------------------------------
 
 peak_intervals <- lapply(peak_data, function(x) {
   
@@ -125,30 +134,36 @@ head(peak_intervals[[1]])
 
 # 7. Convert peak intervals to GenomicRanges objects -----------
 
-gr1 <- makeGRangesFromDataFrame(
-  peak_intervals[["GSM6431135"]],
-  keep.extra.columns = FALSE,
-  seqnames.field = "chr",
-  start.field = "start",
-  end.field = "end",
-  starts.in.df.are.0based = FALSE
-)
+peak_ranges <- lapply(peak_intervals, function(x) {
+  
+  makeGRangesFromDataFrame(
+    x,
+    keep.extra.columns = FALSE,
+    seqnames.field = "chr",
+    start.field = "start",
+    end.field = "end",
+    starts.in.df.are.0based = FALSE
+  )
+  
+})
 
-gr2 <- makeGRangesFromDataFrame(
-  peak_intervals[["GSM6431136"]],
-  keep.extra.columns = FALSE,
-  seqnames.field = "chr",
-  start.field = "start",
-  end.field = "end",
-  starts.in.df.are.0based = FALSE
-)
+# Confirm that all samples have matching peak counts
 
+stopifnot(
+  identical(
+    vapply(peak_ranges, length, integer(1)),
+    vapply(peak_data, nrow, integer(1))
+  )
+)
 # Inspect the resulting objects
-gr1
-gr2
+names(peak_ranges)
+length(peak_ranges)
+lapply(peak_ranges, length)
 
+gr1 <- peak_ranges[["GSM6431135"]]
+gr2 <- peak_ranges[["GSM6431136"]]
 
-# 8. Identify overlapping peaks -------------------------------
+# 8. Identify overlapping peaks ------------------------------------------------
 
 overlaps_12 <- findOverlaps(
   query = gr1,
@@ -167,7 +182,7 @@ length(unique(queryHits(overlaps_12)))
 length(unique(subjectHits(overlaps_12)))
 
 
-# 9. Calculate pairwise overlap proportions -------------------
+# 9. Calculate pairwise overlap proportions ------------------------------------
 
 overlap_summary <- data.frame(
   sample_1 = "GSM6431135",
@@ -192,7 +207,7 @@ overlap_summary$proportion_2 <- (
 print(overlap_summary)
 
 
-# 10. Calculate genomic coverage and Jaccard index ------------
+# 10. Calculate genomic coverage and Jaccard index -----------------------------
 
 # Merge overlapping or adjacent intervals within each sample
 reduced_gr1 <- reduce(gr1)
@@ -219,7 +234,7 @@ data.frame(
 )
 
 
-# 11. Pairwise overlap and reciprocal-overlap function --------
+# 11. Pairwise overlap and reciprocal-overlap function -------------------------
 
 compare_peak_sets <- function(gr1, gr2) {
   
@@ -330,7 +345,7 @@ compare_peak_sets <- function(gr1, gr2) {
 
 
 
-# 13. Generate all unique sample pairs ------------------------
+# 12. Generate all unique sample pairs -----------------------------------------
 
 sample_pairs <- combn(
   names(peak_ranges),
@@ -341,7 +356,7 @@ sample_pairs <- combn(
 length(sample_pairs)
 
 
-# 14. Compare all sample pairs
+# 13. Compare all sample pairs
 
 # Run each pairwise comparison once
 pairwise_comparisons <- lapply(sample_pairs, function(pair) {
@@ -398,7 +413,7 @@ print(threshold_results)
 head(overlap_pair_results)
 
 
-# 15. Generate Jaccard similarity matrix ----------------------
+# 14. Generate Jaccard similarity matrix ---------------------------------------
 
 # Initialize matrix with sample IDs as row and column names
 sample_ids <- names(peak_ranges)
@@ -430,7 +445,7 @@ for (i in seq_len(nrow(pairwise_results))) {
 round(jaccard_matrix, 3)
 
 
-# 16. Prepare Jaccard matrix for visualization ----------------
+# 15. Prepare Jaccard matrix for visualization ---------------------------------
 
 jaccard_df <- as.data.frame(
   as.table(jaccard_matrix)
@@ -481,7 +496,7 @@ sample_groups$sample_id <- factor(
 )
 
 
-# 17. Generate Jaccard similarity heatmap ----------------------
+# 16. Generate Jaccard similarity heatmap --------------------------------------
 
 jaccard_heatmap <- ggplot(
   jaccard_df,
@@ -582,18 +597,8 @@ ggsave(
   dpi = 300
 )
 
-ggsave(
-  filename = file.path(
-    project_root,
-    "results/figures/atac_jaccard_similarity.png"
-  ),
-  plot = jaccard_combined,
-  width = 11,
-  height = 8,
-  dpi = 300
-)
 
-# 18. Summarize MACS2 signal measurements
+# 17. Summarize MACS2 signal measurements --------------------------------------
 
 signal_summary <- do.call(rbind, lapply(
   names(peak_data),
@@ -623,7 +628,7 @@ signal_summary <- do.call(rbind, lapply(
 print(signal_summary)
 
 
-# 19. Correlation between peak width and signal measurements
+# 18. Correlation between peak width and signal measurements -------------------
 
 signal_correlations <- do.call(rbind, lapply(
   names(peak_data),
@@ -664,8 +669,11 @@ signal_correlations <- do.call(rbind, lapply(
 print(signal_correlations)
 
 
-# 20. Summarize MACS2 tag counts and filtering
+# 19. Summarize MACS2 sequencing tag counts and filtering metrics --------------
 
+# Summarize sample-level tag counts reported in the MACS2
+# peak-file headers, including total tags, filtered tags,
+# and the reported redundancy rate.
 tag_summary <- data.frame(
   sample = c(
     "GSM6431135", "GSM6431136", "GSM6431137",
@@ -691,7 +699,7 @@ tag_summary$relative_filtered_tags <-
 print(tag_summary)
 
 
-# 21. Compare filtered tag counts with peak characteristics
+# 20. Compare filtered tag counts with peak characteristics --------------------
 
 peak_tag_comparison <- do.call(rbind, lapply(
   names(peak_data),
@@ -715,7 +723,7 @@ peak_tag_comparison <- do.call(rbind, lapply(
 print(peak_tag_comparison)
 
 
-# 22. Correlation between filtered tags and peak characteristics
+# 21. Correlation between filtered tags and peak characteristics ---------------
 
 tag_peak_correlations <- data.frame(
   measurement = c(
@@ -745,11 +753,7 @@ tag_peak_correlations <- data.frame(
 
 print(tag_peak_correlations)
 
-# 23. Compare peak signal distributions
-
-library(ggplot2)
-library(tidyr)
-library(dplyr)
+# 22. Compare peak signal distributions ----------------------------------------
 
 signal_distribution_data <- bind_rows(
   lapply(names(peak_data), function(sample_id) {
@@ -791,7 +795,7 @@ ggplot(
   ) +
   theme_minimal()
 
-# 24. Compare ATAC-seq preparation groups
+# 23. Compare ATAC-seq preparation groups --------------------------------------
 
 group_summary <- do.call(rbind, lapply(
   c("Group 0", "Group 1"),
@@ -820,9 +824,7 @@ group_summary <- do.call(rbind, lapply(
 
 print(group_summary)
 
-# 25. Summarize reciprocal-overlap support by sample
-
-library(dplyr)
+# 24. Summarize reciprocal-overlap support by sample ---------------------------
 
 group0 <- c("GSM6431135", "GSM6431136", "GSM6431137")
 group1 <- c("GSM6431150", "GSM6431151", "GSM6431152")
@@ -867,7 +869,7 @@ sample_overlap_summary <- sample_overlap_support %>%
 print(sample_overlap_summary)
 
 
-# 26. Calculate summit-to-summit distances --------------------
+# 25. Calculate summit-to-summit distances -------------------------------------
 
 # Candidate distance thresholds for exploratory comparison
 summit_thresholds <- c(100, 150, 250, 300)
@@ -956,4 +958,610 @@ summit_summary <- do.call(
 
 # Display results
 print(summit_summary)
+
+# 26. Summarize pairwise summit-distance correspondence ------------------------
+
+summit_comparison_summary <- summit_distance_results %>%
+  group_by(sample_1, sample_2) %>%
+  summarise(
+    n_overlapping_pairs = n(),
+    mean_distance = mean(summit_distance),
+    median_distance = median(summit_distance),
+    within_150bp = mean(summit_distance <= 150),
+    within_250bp = mean(summit_distance <= 250),
+    .groups = "drop"
+  )
+
+summit_comparison_summary
+
+# 27. Summarize summit-distance correspondence by sample -----------------------
+
+summit_sample_summary <- bind_rows(
+  summit_comparison_summary %>%
+    transmute(
+      sample = sample_1,
+      mean_distance,
+      median_distance,
+      within_150bp,
+      within_250bp
+    ),
+  summit_comparison_summary %>%
+    transmute(
+      sample = sample_2,
+      mean_distance,
+      median_distance,
+      within_150bp,
+      within_250bp
+    )
+) %>%
+  group_by(sample) %>%
+  summarise(
+    n_comparisons = n(),
+    mean_distance = mean(mean_distance),
+    mean_median_distance = mean(median_distance),
+    mean_within_150bp = mean(within_150bp),
+    mean_within_250bp = mean(within_250bp),
+    .groups = "drop"
+  ) %>%
+  arrange(mean_distance)
+
+summit_sample_summary
+
+# 28. Classify directional and reciprocal overlap ------------------------------
+
+overlap_pair_classification <- overlap_pair_results %>%
+  mutate(
+    overlap_category = case_when(
+      overlap_fraction_1 >= 0.50 & overlap_fraction_2 >= 0.50 ~ "Both >=50%",
+      overlap_fraction_1 >= 0.50 | overlap_fraction_2 >= 0.50 ~ "One >=50%",
+      TRUE ~ "Neither >=50%"
+    )
+  )
+
+# 29. Summarize directional and reciprocal overlap by comparison ---------------
+
+overlap_comparison_summary <- overlap_pair_classification %>%
+  group_by(sample_1, sample_2) %>%
+  summarise(
+    n_overlapping_pairs = n(),
+    both_50 = mean(overlap_category == "Both >=50%"),
+    one_50 = mean(overlap_category == "One >=50%"),
+    neither_50 = mean(overlap_category == "Neither >=50%"),
+    .groups = "drop"
+  )
+
+overlap_comparison_summary
+
+# 30. Summarize directional overlap by sample ----------------------------------
+
+overlap_sample_summary <- bind_rows(
+  overlap_pair_classification %>%
+    group_by(sample = sample_1) %>%
+    summarise(
+      both_50 = mean(overlap_fraction_1 >= 0.50 &
+                       overlap_fraction_2 >= 0.50),
+      sample_only_50 = mean(overlap_fraction_1 >= 0.50 &
+                              overlap_fraction_2 < 0.50),
+      partner_only_50 = mean(overlap_fraction_1 < 0.50 &
+                               overlap_fraction_2 >= 0.50),
+      neither_50 = mean(overlap_fraction_1 < 0.50 &
+                          overlap_fraction_2 < 0.50),
+      .groups = "drop"
+    ),
+  overlap_pair_classification %>%
+    group_by(sample = sample_2) %>%
+    summarise(
+      both_50 = mean(overlap_fraction_1 >= 0.50 &
+                       overlap_fraction_2 >= 0.50),
+      sample_only_50 = mean(overlap_fraction_2 >= 0.50 &
+                              overlap_fraction_1 < 0.50),
+      partner_only_50 = mean(overlap_fraction_2 < 0.50 &
+                               overlap_fraction_1 >= 0.50),
+      neither_50 = mean(overlap_fraction_1 < 0.50 &
+                          overlap_fraction_2 < 0.50),
+      .groups = "drop"
+    )
+) %>%
+  group_by(sample) %>%
+  summarise(
+    n_comparisons = n(),
+    across(
+      c(both_50, sample_only_50, partner_only_50, neither_50),
+      mean
+    ),
+    .groups = "drop"
+  )
+
+overlap_sample_summary
+
+# 31. Examine peak-width asymmetry and directional overlap ---------------------
+
+overlap_width_analysis <- overlap_pair_classification %>%
+  mutate(
+    width_ratio = pmax(width_1, width_2) /
+      pmin(width_1, width_2),
+    
+    narrower_peak = case_when(
+      width_1 < width_2 ~ sample_1,
+      width_2 < width_1 ~ sample_2,
+      TRUE ~ "Equal widths"
+    ),
+    
+    narrower_peak_passes = case_when(
+      width_1 < width_2 ~ overlap_fraction_1 >= 0.50,
+      width_2 < width_1 ~ overlap_fraction_2 >= 0.50,
+      TRUE ~ NA
+    )
+  )
+
+width_ratio_summary <- overlap_width_analysis %>%
+  mutate(
+    width_ratio_category = case_when(
+      width_ratio < 1.25 ~ "Less than 1.25",
+      width_ratio < 1.50 ~ "1.25–1.49",
+      width_ratio < 2.00 ~ "1.50–1.99",
+      TRUE ~ "2.00 or greater"
+    )
+  ) %>%
+  group_by(width_ratio_category) %>%
+  summarise(
+    n_pairs = n(),
+    mean_width_ratio = mean(width_ratio),
+    narrower_peak_passes = mean(narrower_peak_passes, na.rm = TRUE),
+    both_pass = mean(overlap_category == "Both >=50%"),
+    one_pass = mean(overlap_category == "One >=50%"),
+    neither_pass = mean(overlap_category == "Neither >=50%"),
+    .groups = "drop"
+  )
+
+width_ratio_summary
+
+# 32. Create summit-point ranges -----------------------------------------------
+
+summit_ranges <- lapply(sample_ids, function(sample) {
+  
+  GRanges(
+    seqnames = peak_data[[sample]]$chr,
+    ranges = IRanges(
+      start = peak_data[[sample]]$abs_summit,
+      end = peak_data[[sample]]$abs_summit
+    ),
+    peak_index = seq_len(nrow(peak_data[[sample]]))
+  )
+  
+})
+
+names(summit_ranges) <- sample_ids
+
+# Test summit proximity between the first two samples
+
+sample_1 <- sample_ids[1]
+sample_2 <- sample_ids[2]
+
+summit_hits <- findOverlaps(
+  summit_ranges[[sample_1]],
+  summit_ranges[[sample_2]],
+  maxgap = 251L,
+  minoverlap = 0L,
+  ignore.strand = TRUE
+)
+
+summit_matches <- data.frame(
+  peak_index_1 = mcols(summit_ranges[[sample_1]])$peak_index[queryHits(summit_hits)],
+  peak_index_2 = mcols(summit_ranges[[sample_2]])$peak_index[subjectHits(summit_hits)],
+  summit_1 = start(summit_ranges[[sample_1]])[queryHits(summit_hits)],
+  summit_2 = start(summit_ranges[[sample_2]])[subjectHits(summit_hits)]
+)
+
+summit_matches$summit_distance <- abs(
+  summit_matches$summit_1 - summit_matches$summit_2
+)
+
+# Retain matches within exactly 250 bp
+summit_matches <- summit_matches[
+  summit_matches$summit_distance <= 250,
+]
+
+# Inspect results
+summary(summit_matches$summit_distance)
+nrow(summit_matches)
+head(summit_matches)
+
+# Summarize summit-distance thresholds
+
+summit_thresholds <- c(25, 50, 100, 150, 200, 250)
+
+summit_distance_summary <- data.frame(
+  threshold = summit_thresholds,
+  n_matches = sapply(
+    summit_thresholds,
+    function(x) sum(summit_matches$summit_distance <= x)
+  )
+)
+
+summit_distance_summary$proportion <- (
+  summit_distance_summary$n_matches / nrow(summit_matches)
+)
+
+summit_distance_summary
+
+# Create summit-match subsets at 150 bp and 200 bp
+
+summit_matches_150 <- summit_matches[
+  summit_matches$summit_distance <= 150,
+]
+
+summit_matches_200 <- summit_matches[
+  summit_matches$summit_distance <= 200,
+]
+
+# Compare the number of retained matches
+
+data.frame(
+  threshold = c(150, 200),
+  n_matches = c(
+    nrow(summit_matches_150),
+    nrow(summit_matches_200)
+  )
+)
+
+# Summarize multiple matches for each sample pair
+
+summarize_multiple_matches <- function(matches, threshold) {
+  
+  sample_1_counts <- table(matches$peak_index_1)
+  sample_2_counts <- table(matches$peak_index_2)
+  
+  data.frame(
+    threshold = threshold,
+    
+    sample_1_peaks_matched = length(sample_1_counts),
+    sample_1_multiple_matches = sum(sample_1_counts > 1),
+    sample_1_multiple_proportion = mean(sample_1_counts > 1),
+    
+    sample_2_peaks_matched = length(sample_2_counts),
+    sample_2_multiple_matches = sum(sample_2_counts > 1),
+    sample_2_multiple_proportion = mean(sample_2_counts > 1)
+  )
+}
+
+multiple_match_summary <- rbind(
+  summarize_multiple_matches(summit_matches_150, 150),
+  summarize_multiple_matches(summit_matches_200, 200)
+)
+
+multiple_match_summary
+
+# 33. Combine summit positions across samples ----------------------------------
+
+summit_data <- do.call(
+  rbind,
+  lapply(sample_ids, function(sample) {
+    
+    data.frame(
+      sample_id = sample,
+      peak_index = seq_len(nrow(peak_data[[sample]])),
+      chr = peak_data[[sample]]$chr,
+      summit = peak_data[[sample]]$abs_summit,
+      start = peak_data[[sample]]$start,
+      end = peak_data[[sample]]$end,
+      width = peak_data[[sample]]$length,
+      pileup = peak_data[[sample]]$pileup,
+      fold_enrichment = peak_data[[sample]]$fold_enrichment
+    )
+    
+  })
+)
+
+# Add preparation group information
+
+summit_data$prep_group <- ifelse(
+  summit_data$sample_id %in% c(
+    "GSM6431135",
+    "GSM6431136",
+    "GSM6431137"
+  ),
+  "Group 0",
+  "Group 1"
+)
+
+# Reset row names
+
+rownames(summit_data) <- NULL
+
+# Inspect combined dataset
+
+dim(summit_data)
+table(summit_data$sample_id)
+table(summit_data$prep_group)
+head(summit_data)
+
+
+# 34. Construct cross-sample summit proximity graph ----------------------------
+
+# Create genomic ranges for all summit positions
+
+summit_gr <- GRanges(
+  seqnames = summit_data$chr,
+  ranges = IRanges(
+    start = summit_data$summit,
+    end = summit_data$summit
+  )
+)
+
+# Identify summit pairs within 200 bp
+
+summit_hits <- findOverlaps(
+  summit_gr,
+  summit_gr,
+  maxgap = 200L,
+  minoverlap = 0L,
+  ignore.strand = TRUE
+)
+
+# Convert matches into vertex pairs
+edge_indices <- cbind(
+  queryHits(summit_hits),
+  subjectHits(summit_hits)
+)
+
+# Retain only summit pairs within an exact 200 bp distance
+edge_indices <- edge_indices[
+  abs(
+    summit_data$summit[edge_indices[, 1]] -
+      summit_data$summit[edge_indices[, 2]]
+  ) <= 200,
+  ,
+  drop = FALSE
+]
+
+# Retain only cross-sample pairs and remove duplicate/reversed edges
+edge_indices <- edge_indices[
+  edge_indices[, 1] < edge_indices[, 2] &
+    summit_data$sample_id[edge_indices[, 1]] !=
+    summit_data$sample_id[edge_indices[, 2]],
+  ,
+  drop = FALSE
+]
+
+# Construct graph with explicit original peak indices
+
+summit_graph <- make_empty_graph(
+  n = nrow(summit_data),
+  directed = FALSE
+)
+
+summit_graph <- add_edges(
+  summit_graph,
+  as.vector(t(edge_indices))
+)
+
+# Identify connected components
+component_results <- components(summit_graph)
+
+# Associate component IDs with original peaks
+summit_data$component_id <- component_results$membership
+
+# Inspect graph and component counts
+vcount(summit_graph)
+ecount(summit_graph)
+component_results$no
+
+# Associate component IDs with original peaks
+summit_data$component_id <- component_results$membership
+
+# Inspect graph and component counts
+
+vcount(summit_graph)
+ecount(summit_graph)
+components(summit_graph)$no
+
+# 35. Characterize connected components ----------------------------------------
+
+component_summary <- do.call(
+  rbind,
+  lapply(split(summit_data, summit_data$component_id), function(x) {
+    
+    data.frame(
+      component_id = x$component_id[1],
+      n_peaks = nrow(x),
+      n_samples = length(unique(x$sample_id)),
+      n_prep_groups = length(unique(x$prep_group)),
+      summit_min = min(x$summit),
+      summit_max = max(x$summit),
+      summit_span = max(x$summit) - min(x$summit),
+      genomic_start = min(x$start),
+      genomic_end = max(x$end),
+      genomic_span = max(x$end) - min(x$start) + 1
+    )
+    
+  })
+)
+
+rownames(component_summary) <- NULL
+
+# Inspect overall component characteristics
+
+summary(component_summary$n_peaks)
+summary(component_summary$n_samples)
+summary(component_summary$summit_span)
+summary(component_summary$genomic_span)
+
+# Component support by number of samples
+
+table(component_summary$n_samples)
+
+# Largest components
+
+component_summary <- component_summary[
+  order(-component_summary$n_peaks),
+]
+
+head(component_summary, 20)
+
+# Examine component summit-span thresholds
+
+summit_span_thresholds <- c(200, 300, 500, 750, 1000)
+
+summit_span_summary <- data.frame(
+  threshold = summit_span_thresholds,
+  n_components = sapply(
+    summit_span_thresholds,
+    function(x) sum(component_summary$summit_span > x)
+  )
+)
+
+summit_span_summary$proportion <- (
+  summit_span_summary$n_components /
+    nrow(component_summary)
+)
+
+summit_span_summary
+
+# Characterize components with summit spans exceeding 200 bp
+
+large_components <- component_summary[
+  component_summary$summit_span > 200,
+]
+
+summary(large_components$n_peaks)
+table(large_components$n_samples)
+
+# 36. Maximum-span consensus region construction -------------------------------
+
+# Define maximum allowed distance between the first and last
+# summit assigned to a consensus region.
+max_summit_span <- 200L
+
+# Sort peaks by connected component and genomic position.
+summit_data_sorted <- summit_data[
+  order(
+    summit_data$component_id,
+    summit_data$chr,
+    summit_data$summit,
+    summit_data$sample_id,
+    summit_data$peak_index
+  ),
+]
+
+# Initialize consensus-region assignments.
+summit_data_sorted$consensus_region_id <- NA_integer_
+
+# Assign consensus regions using a greedy, left-to-right approach.
+region_id <- 0L
+current_component <- NA_integer_
+current_chr <- NA_character_
+region_start_summit <- NA_integer_
+
+for (i in seq_len(nrow(summit_data_sorted))) {
+  
+  current_peak <- summit_data_sorted[i, ]
+  
+  # Start a new region when:
+  # 1. The connected component changes,
+  # 2. The chromosome changes, or
+  # 3. Adding the summit would exceed the maximum span.
+  
+  new_region <- (
+    is.na(current_component) ||
+      current_peak$component_id != current_component ||
+      current_peak$chr != current_chr ||
+      current_peak$summit - region_start_summit > max_summit_span
+  )
+  
+  if (new_region) {
+    region_id <- region_id + 1L
+    current_component <- current_peak$component_id
+    current_chr <- current_peak$chr
+    region_start_summit <- current_peak$summit
+  }
+  
+  summit_data_sorted$consensus_region_id[i] <- region_id
+}
+
+# Confirm that sample_id and peak_index uniquely identify each peak.
+stopifnot(!anyDuplicated(
+  paste(summit_data_sorted$sample_id, summit_data_sorted$peak_index)
+))
+
+# Restore original row order.
+summit_data <- summit_data_sorted[
+  order(match(
+    paste(summit_data_sorted$sample_id,
+          summit_data_sorted$peak_index),
+    paste(summit_data$sample_id,
+          summit_data$peak_index)
+  )),
+]
+
+# Confirm that every peak received a consensus-region assignment.
+stopifnot(!anyNA(summit_data$consensus_region_id))
+
+assign_test_regions <- function(summits, max_span = 200L) {
+  
+  regions <- integer(length(summits))
+  region_id <- 0L
+  region_start <- NA_integer_
+  
+  for (i in seq_along(summits)) {
+    
+    if (is.na(region_start) ||
+        summits[i] - region_start > max_span) {
+      
+      region_id <- region_id + 1L
+      region_start <- summits[i]
+    }
+    
+    regions[i] <- region_id
+  }
+  
+  data.frame(
+    summit = summits,
+    consensus_region = regions
+  )
+}
+
+# Confirm every peak was assigned.
+stopifnot(!anyNA(summit_data$consensus_region_id))
+
+# Summarize consensus regions.
+consensus_summary <- do.call(
+  rbind,
+  lapply(split(summit_data, summit_data$consensus_region_id), function(x) {
+    data.frame(
+      consensus_region_id = x$consensus_region_id[1],
+      component_id = x$component_id[1],
+      chromosome = x$chr[1],
+      n_peaks = nrow(x),
+      n_samples = length(unique(x$sample_id)),
+      n_prep_groups = length(unique(x$prep_group)),
+      summit_span = max(x$summit) - min(x$summit),
+      genomic_start = min(x$start),
+      genomic_end = max(x$end)
+    )
+  })
+)
+
+# Verify maximum span and grouping constraints.
+stopifnot(all(consensus_summary$summit_span <= max_summit_span))
+stopifnot(!anyDuplicated(consensus_summary$consensus_region_id))
+stopifnot(all(
+  vapply(
+    split(summit_data, summit_data$consensus_region_id),
+    function(x) length(unique(x$component_id)) == 1L &&
+      length(unique(x$chr)) == 1L,
+    logical(1)
+  )
+))
+
+# Confirm that the total number of peaks is unchanged.
+stopifnot(nrow(summit_data) == nrow(summit_data_sorted))
+
+# Confirm that every original peak occurs exactly once.
+stopifnot(
+  !anyDuplicated(
+    paste(summit_data$sample_id, summit_data$peak_index)
+  )
+)
+
 
