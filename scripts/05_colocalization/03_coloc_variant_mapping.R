@@ -509,13 +509,18 @@ fwrite(
 
 # -------------------------------------------------------------------------
 # Section 10: Candidate-aware GRCh37 variant mapping resolution
-# -------------------------------------------------------------------------
-
-# This section checks candidate rsIDs against current NCBI RefSNP records.
-# It compares the GRCh37 VCF representation with the original GWAS marker.
+# -----------------------------------------------------------------------------
+# Resolve candidate rsIDs against current NCBI RefSNP records and compare their
+# GRCh37 VCF representations with the original GWAS marker.
 #
-# The original dbSNP mapping file is not modified.
-# API responses are cached locally to avoid repeated requests.
+# Design:
+#   * The original dbSNP mapping input is never modified.
+#   * Each unique candidate rsID is queried once for its RefSNP record.
+#   * SPDI-to-VCF responses are cached separately.
+#   * The cache makes interrupted runs resumable.
+#   * Candidate resolution is joined back to every MarkerName-rsID mapping.
+#   * Multiple rsIDs do not reduce GWAS evidence when all candidates agree
+#     with the original GWAS position and unordered allele pair.
 
 dbsnp_cache_dir <- file.path(
   mapping_audit_dir,
@@ -528,183 +533,117 @@ dir.create(
   showWarnings = FALSE
 )
 
-# Retrieve and cache an NCBI JSON response.
-# NCBI recommends limiting Variation API requests to approximately
-# one request per second.
-
+# Cache successful responses. Failed requests are not cached, so reruns retry.
 fetch_json_cached <- function(url, cache_file) {
-  
+
   if (file.exists(cache_file)) {
     return(readRDS(cache_file))
   }
-  
+
   Sys.sleep(1.1)
-  
+
   response <- tryCatch(
-    jsonlite::fromJSON(
-      url,
-      simplifyVector = FALSE
-    ),
+    jsonlite::fromJSON(url, simplifyVector = FALSE),
     error = function(e) {
-      warning(
-        "NCBI API request failed: ",
-        conditionMessage(e)
-      )
+      warning("NCBI API request failed: ", conditionMessage(e))
       NULL
     }
   )
-  
+
   if (!is.null(response)) {
     saveRDS(response, cache_file)
   }
-  
+
   response
 }
 
-
-# Retrieve the current RefSNP record for an rsID.
-
 fetch_refsnp_record <- function(rsID) {
-  
+
   rsID_number <- sub("^rs", "", rsID)
-  
+
   cache_file <- file.path(
     dbsnp_cache_dir,
     paste0("refsnp_", rsID_number, ".rds")
   )
-  
+
   url <- paste0(
     "https://api.ncbi.nlm.nih.gov/variation/v0/refsnp/",
     rsID_number
   )
-  
+
   fetch_json_cached(url, cache_file)
 }
 
-
-# Convert a GRCh37 SPDI allele representation to VCF fields.
-# The result contains chromosome accession, position, REF, and ALT.
-
 fetch_spdi_vcf_fields <- function(spdi) {
-  
+
   cache_name <- paste0(
     "vcf_",
     gsub("[^A-Za-z0-9]", "_", spdi),
     ".rds"
   )
-  
-  cache_file <- file.path(
-    dbsnp_cache_dir,
-    cache_name
-  )
-  
-  encoded_spdi <- URLencode(
-    spdi,
-    reserved = TRUE
-  )
-  
+
+  cache_file <- file.path(dbsnp_cache_dir, cache_name)
+
   url <- paste0(
     "https://api.ncbi.nlm.nih.gov/variation/v0/spdi/",
-    encoded_spdi,
+    URLencode(spdi, reserved = TRUE),
     "/vcf_fields"
   )
-  
-  response <- fetch_json_cached(
-    url,
-    cache_file
-  )
-  
+
+  response <- fetch_json_cached(url, cache_file)
+
   if (is.null(response) || is.null(response$data)) {
     return(NULL)
   }
-  
+
   response$data
 }
 
+# Return all convertible GRCh37 alleles for one rsID, without restricting
+# chromosome here. The original mapping's chromosome/position/alleles are
+# compared downstream. This allows one cached rsID result to serve all markers.
 
-# Retrieve the GRCh37 VCF representation for a candidate rsID.
-#
-# The expected chromosome is supplied from the original GWAS mapping.
-# This avoids accidentally comparing a placement on another chromosome
-# or assembly.
+fetch_candidate_grch37_vcf <- function(rsID) {
 
-fetch_candidate_grch37_vcf <- function(rsID, expected_chr) {
-  
   record <- fetch_refsnp_record(rsID)
-  
-  if (is.null(record) ||
-      is.null(record$primary_snapshot_data)) {
-    
-    return(data.table(
-      rsID = rsID,
-      api_status = "record_unavailable"
-    ))
+
+  if (is.null(record) || is.null(record$primary_snapshot_data)) {
+    return(data.table(rsID = rsID, api_status = "record_unavailable"))
   }
-  
+
   placements <- record$primary_snapshot_data$placements_with_allele
-  
-  expected_seq_id <- sprintf(
-    "NC_%06d.10",
-    as.integer(expected_chr)
-  )
-  
-  matching_placements <- list()
-  
+  vcf_results <- list()
+  saw_grch37_placement <- FALSE
+  saw_conversion_failure <- FALSE
+
   for (placement in placements) {
-    
-    assembly_traits <-
-      placement$placement_annot$seq_id_traits_by_assembly
-    
+
+    assembly_traits <- placement$placement_annot$seq_id_traits_by_assembly
+
     assembly_names <- vapply(
       assembly_traits,
-      function(x) {
-        if (is.null(x$assembly_name)) {
-          ""
-        } else {
-          x$assembly_name
-        }
-      },
+      function(x) if (is.null(x$assembly_name)) "" else x$assembly_name,
       character(1)
     )
-    
-    is_grch37 <- any(
-      grepl("GRCh37", assembly_names, ignore.case = TRUE)
-    )
-    
-    if (is_grch37 &&
-        identical(placement$seq_id, expected_seq_id)) {
-      
-      matching_placements[[length(matching_placements) + 1]] <-
-        placement
+
+    if (!any(grepl("GRCh37", assembly_names, ignore.case = TRUE))) {
+      next
     }
-  }
-  
-  if (length(matching_placements) == 0) {
-    
-    return(data.table(
-      rsID = rsID,
-      api_status = "no_matching_grch37_placement"
-    ))
-  }
-  
-  vcf_results <- list()
-  
-  for (placement in matching_placements) {
-    
+
+    saw_grch37_placement <- TRUE
+
     for (allele in placement$alleles) {
-      
+
       spdi_fields <- allele$allele$spdi
-      
       deleted_sequence <- spdi_fields$deleted_sequence
       inserted_sequence <- spdi_fields$inserted_sequence
-      
-      # Identity alleles represent no sequence change.
-      # We only need to convert non-identity alleles.
-      
+
+      # Skip the identity/reference allele; convert each sequence-changing
+      # allele to VCF using NCBI's canonical conversion endpoint.
       if (identical(deleted_sequence, inserted_sequence)) {
         next
       }
-      
+
       spdi <- paste(
         spdi_fields$seq_id,
         spdi_fields$position,
@@ -712,14 +651,15 @@ fetch_candidate_grch37_vcf <- function(rsID, expected_chr) {
         inserted_sequence,
         sep = ":"
       )
-      
+
       vcf_fields <- fetch_spdi_vcf_fields(spdi)
-      
+
       if (is.null(vcf_fields)) {
+        saw_conversion_failure <- TRUE
         next
       }
-      
-      vcf_results[[length(vcf_results) + 1]] <- data.table(
+
+      vcf_results[[length(vcf_results) + 1L]] <- data.table(
         rsID = rsID,
         seq_id = vcf_fields$chrom,
         pos = as.integer(vcf_fields$pos),
@@ -730,128 +670,145 @@ fetch_candidate_grch37_vcf <- function(rsID, expected_chr) {
       )
     }
   }
-  
-  if (length(vcf_results) == 0) {
-    
-    return(data.table(
-      rsID = rsID,
-      api_status = "no_convertible_grch37_allele"
-    ))
+
+  if (length(vcf_results) > 0L) {
+    return(unique(rbindlist(vcf_results, fill = TRUE)))
   }
-  
-  rbindlist(
-    vcf_results,
-    fill = TRUE
-  )
+
+  if (!saw_grch37_placement) {
+    return(data.table(rsID = rsID, api_status = "no_grch37_placement"))
+  }
+
+  if (saw_conversion_failure) {
+    return(data.table(rsID = rsID, api_status = "vcf_conversion_failed"))
+  }
+
+  data.table(rsID = rsID, api_status = "no_convertible_grch37_allele")
 }
 
 
 # -------------------------------------------------------------------------
-# Initial test: the representative marker already inspected manually
+# 10A. Build a unique candidate rsID lookup and resolve each rsID once
 # -------------------------------------------------------------------------
 
-resolution_test_marker <- "10:11336960_C_CTT"
+candidate_rsids <- sort(unique(
+  one_to_many_details[!is.na(rsID), rsID]
+))
 
-test_mapping <- one_to_many_details[
-  MarkerName == resolution_test_marker
-]
+cat(
+  "\nUnique candidate rsIDs to resolve: ",
+  length(candidate_rsids),
+  "\nCached RefSNP records: ",
+  sum(file.exists(file.path(
+    dbsnp_cache_dir,
+    paste0("refsnp_", sub("^rs", "", candidate_rsids), ".rds")
+  ))),
+  "\n",
+  sep = ""
+)
 
-if (nrow(test_mapping) == 0) {
-  stop(
-    "Representative marker was not found in one_to_many_details."
-  )
-}
+# This is deliberately a unique-rsID loop, not a MarkerName-rsID loop.
+# If interrupted, rerun the script: completed API calls are read from cache.
+candidate_vcf_lookup <- rbindlist(
+  lapply(seq_along(candidate_rsids), function(i) {
 
+    rsID <- candidate_rsids[i]
 
-# Retrieve and compare each candidate rsID for this marker.
-
-candidate_results <- rbindlist(
-  lapply(seq_len(nrow(test_mapping)), function(i) {
-    
-    mapping_row <- test_mapping[i]
-    
-    candidate_vcf <- fetch_candidate_grch37_vcf(
-      rsID = mapping_row$rsID,
-      expected_chr = mapping_row$CHR
-    )
-    
-    candidate_vcf[, `:=`(
-      MarkerName = mapping_row$MarkerName,
-      GWAS_CHR = mapping_row$CHR,
-      GWAS_BP = mapping_row$BP,
-      GWAS_Allele1 = mapping_row$Allele1,
-      GWAS_Allele2 = mapping_row$Allele2
-    )]
-    
-    if ("pos" %in% names(candidate_vcf)) {
-      
-      candidate_vcf[, position_match :=
-                      seq_id == sprintf("NC_%06d.10", GWAS_CHR) &
-                      pos == GWAS_BP
-      ]
-      
-      candidate_vcf[, allele_pair_match :=
-                      normalize_allele_pair(ref, alt) ==
-                      normalize_allele_pair(
-                        GWAS_Allele1,
-                        GWAS_Allele2
-                      )
-      ]
-      
-      candidate_vcf[, candidate_match :=
-                      position_match & allele_pair_match
-      ]
-      
-    } else {
-      
-      candidate_vcf[, `:=`(
-        position_match = NA,
-        allele_pair_match = NA,
-        candidate_match = NA
-      )]
+    if (i %% 100L == 0L || i == 1L || i == length(candidate_rsids)) {
+      message(
+        "Resolving candidate rsID ",
+        i, " / ", length(candidate_rsids), ": ", rsID
+      )
     }
-    
-    candidate_vcf
+
+    fetch_candidate_grch37_vcf(rsID)
   }),
   fill = TRUE
 )
 
+fwrite(
+  candidate_vcf_lookup,
+  file.path(mapping_audit_dir, "candidate_grch37_vcf_check.tsv"),
+  sep = "\t"
+)
 
-# Candidate-level classification.
-# If a candidate has multiple alternate alleles, it is considered
-# a match when at least one allele matches the original GWAS marker.
+
+# -------------------------------------------------------------------------
+# 10B. Compare every candidate's GRCh37 VCF alleles to its GWAS marker
+# -------------------------------------------------------------------------
+
+# Keep a unique mapping row for each MarkerName-rsID pair.
+candidate_mapping_keys <- unique(
+  one_to_many_details[
+    !is.na(MarkerName) & !is.na(rsID),
+    .(MarkerName, CHR, BP, Allele1, Allele2, rsID)
+  ]
+)
+
+# Join the cached rsID-level VCF records to the original marker mapping.
+candidate_results <- merge(
+  candidate_mapping_keys,
+  candidate_vcf_lookup,
+  by = "rsID",
+  all.x = TRUE,
+  allow.cartesian = TRUE
+)
+
+candidate_results[, position_match :=
+  !is.na(pos) &
+  seq_id == sprintf("NC_%06d.10", as.integer(CHR)) &
+  pos == as.integer(BP)
+]
+
+candidate_results[, allele_pair_match :=
+  !is.na(ref) & !is.na(alt) &
+  normalize_allele_pair(ref, alt) ==
+    normalize_allele_pair(Allele1, Allele2)
+]
+
+candidate_results[, candidate_match :=
+  position_match %in% TRUE & allele_pair_match %in% TRUE
+]
+
+fwrite(
+  candidate_results,
+  file.path(mapping_audit_dir, "one_to_many_candidate_grch37_comparison.tsv"),
+  sep = "\t"
+)
+
+
+# -------------------------------------------------------------------------
+# 10C. Candidate-level and MarkerName-level classifications
+# -------------------------------------------------------------------------
+
+# A candidate rsID may have more than one GRCh37 alternate allele/placement.
+# It is considered resolved only when an exact GWAS marker match is observed.
+# A candidate with a successful API record but no exact match is a disagreement;
+# missing/failed API information is unresolved.
 
 candidate_summary <- candidate_results[
   ,
   .(
-    candidate_status = if (
-      any(candidate_match %in% TRUE)
-    ) {
+    n_vcf_records = .N,
+    n_exact_matches = sum(candidate_match %in% TRUE),
+    candidate_status = if (any(candidate_match %in% TRUE)) {
       "matches_gwas_variant"
-    } else if (
-      all(api_status == "ok")
-    ) {
+    } else if (all(api_status == "ok")) {
       "no_exact_match"
     } else {
       "unresolved"
-    },
-    n_vcf_alleles_checked = .N
+    }
   ),
   by = .(MarkerName, rsID)
 ]
 
-
-# Marker-level classification.
-# All candidate rsIDs must independently match the GWAS position
-# and unordered allele pair for the marker to be allele-consistent.
-
 marker_resolution_summary <- candidate_summary[
   ,
   .(
-    n_candidate_rsIDs = .N,
-    n_candidates_matching = sum(
-      candidate_status == "matches_gwas_variant"
-    ),
+    n_candidate_rsIDs = uniqueN(rsID),
+    n_candidates_matching = sum(candidate_status == "matches_gwas_variant"),
+    n_candidates_disagreeing = sum(candidate_status == "no_exact_match"),
+    n_candidates_unresolved = sum(candidate_status == "unresolved"),
     mapping_class = if (
       all(candidate_status == "matches_gwas_variant")
     ) {
@@ -867,38 +824,65 @@ marker_resolution_summary <- candidate_summary[
   by = MarkerName
 ]
 
-
-# Save the detailed and summary results.
-
-fwrite(
-  candidate_results,
-  file.path(
-    mapping_audit_dir,
-    "representative_marker_grch37_vcf_check.tsv"
-  ),
-  sep = "\t"
-)
-
 fwrite(
   candidate_summary,
-  file.path(
-    mapping_audit_dir,
-    "representative_marker_candidate_summary.tsv"
-  ),
+  file.path(mapping_audit_dir, "one_to_many_candidate_summary.tsv"),
   sep = "\t"
 )
 
 fwrite(
   marker_resolution_summary,
-  file.path(
-    mapping_audit_dir,
-    "representative_marker_resolution_summary.tsv"
-  ),
+  file.path(mapping_audit_dir, "one_to_many_resolution_summary.tsv"),
   sep = "\t"
 )
 
-cat(
-  "\nCandidate-aware GRCh37 mapping check completed.\n"
+resolution_counts <- marker_resolution_summary[
+  ,
+  .(n_markers = .N),
+  by = mapping_class
+][order(mapping_class)]
+
+fwrite(
+  resolution_counts,
+  file.path(mapping_audit_dir, "one_to_many_resolution_counts.tsv"),
+  sep = "\t"
 )
 
-print(marker_resolution_summary)
+
+# -------------------------------------------------------------------------
+# 10D. Reconfirm the representative marker using the full lookup
+# -------------------------------------------------------------------------
+
+resolution_test_marker <- "10:11336960_C_CTT"
+
+representative_check <- candidate_results[
+  MarkerName == resolution_test_marker,
+  .(
+    MarkerName, rsID, pos, ref, alt,
+    position_match, allele_pair_match, candidate_match, api_status
+  )
+]
+
+representative_summary <- marker_resolution_summary[
+  MarkerName == resolution_test_marker
+]
+
+fwrite(
+  representative_check,
+  file.path(mapping_audit_dir, "representative_marker_grch37_vcf_check.tsv"),
+  sep = "\t"
+)
+
+fwrite(
+  representative_summary,
+  file.path(mapping_audit_dir, "representative_marker_resolution_summary.tsv"),
+  sep = "\t"
+)
+
+cat("\nCandidate-aware GRCh37 mapping audit completed.\n")
+cat("\nMarker-level classification counts:\n")
+print(resolution_counts)
+
+cat("\nRepresentative marker check:\n")
+print(representative_check)
+print(representative_summary)
