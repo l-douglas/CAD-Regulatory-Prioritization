@@ -1,4 +1,4 @@
-# 12_coloc_input_audit.R
+# 02_coloc_input_audit.R
 #
 # Audit statistical inputs for CAD GWAS-eQTL colocalization.
 # This script does not perform colocalization yet.
@@ -551,6 +551,62 @@ print(
   ]
 )
 
+
+# ------------------------------------------------------------
+# Step 4: Construct selected mixQTL association statistics
+# ------------------------------------------------------------
+
+# Select the association statistics corresponding to method.meta.
+# "meta" uses the meta-analysis fields;
+# "asc" and "trc" use their respective source fields.
+
+coloc_data[
+  ,
+  selected_beta := fcase(
+    method.meta == "meta", bhat.meta,
+    method.meta == "asc",  bhat.asc,
+    method.meta == "trc",  bhat.trc,
+    default = NA_real_
+  )
+]
+
+coloc_data[
+  ,
+  selected_se := fcase(
+    method.meta == "meta", se.meta,
+    method.meta == "asc",  se.asc,
+    method.meta == "trc",  se.trc,
+    default = NA_real_
+  )
+]
+
+coloc_data[
+  ,
+  selected_p := fcase(
+    method.meta == "meta", pval.meta,
+    method.meta == "asc",  pval.asc,
+    method.meta == "trc",  pval.trc,
+    default = NA_real_
+  )
+]
+
+# Confirm the selected fields were constructed.
+cat("\nSelected association statistics constructed.\n")
+
+cat("\nSelected-statistics missingness by method:\n")
+
+print(
+  coloc_data[
+    ,
+    .(
+      n_records = .N,
+      missing_beta = sum(is.na(selected_beta)),
+      missing_se = sum(is.na(selected_se)),
+      missing_p = sum(is.na(selected_p))
+    ),
+    by = method.meta
+  ]
+)
 
 
 # ------------------------------------------------------------
