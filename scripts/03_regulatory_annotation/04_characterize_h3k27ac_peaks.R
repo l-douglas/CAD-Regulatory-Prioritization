@@ -31,7 +31,8 @@ peak_dir <- file.path(
 
 output_dir <- file.path(
   project_root,
-  "results/tables"
+  "data",
+  "processed"
 )
 
 dir.create(
@@ -1257,7 +1258,7 @@ h3k27ac_ranges <- lapply(names(peak_data), function(sample) {
   gr <- GRanges(
     seqnames = peaks$chr,
     ranges = IRanges(
-      start = peaks$start + 1L,
+      start = peaks$start,
       end = peaks$end
     )
   )
@@ -1463,7 +1464,7 @@ h3k27ac_consensus_summary
 # Export atomic intervals with annotations
 write.table(
   as.data.frame(disjoint_regions),
-  "results/tables/h3k27ac_atomic_intervals.tsv",
+  "data/processed/h3k27ac_atomic_intervals.tsv",
   sep = "\t",
   quote = FALSE,
   row.names = FALSE
@@ -1472,7 +1473,7 @@ write.table(
 # Export merged intervals with annotations
 write.table(
   as.data.frame(h3k27ac_consensus),
-  "results/tables/h3k27ac_consensus_intervals.tsv",
+  "data/processed/h3k27ac_consensus_intervals.tsv",
   sep = "\t",
   quote = FALSE,
   row.names = FALSE

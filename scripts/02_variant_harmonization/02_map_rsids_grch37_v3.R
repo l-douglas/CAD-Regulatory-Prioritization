@@ -936,7 +936,6 @@ print(qc)
 
 
 
-
 # 11. EXPORT OUTPUTS -----------------------------------------
 
 # 1. Export the complete variant mapping table.
@@ -1008,3 +1007,41 @@ message(
 
 
 message("GRCh37 mapping workflow completed.")
+
+
+# 12. Create primary-chromosome mapping table for downstream analysis ----------
+
+# Define primary chromosome names
+primary_chromosomes <- c(as.character(1:22), "X", "Y", "MT")
+
+# Retain primary chromosome mappings
+variant_mappings_primary <- variant_mappings[
+  variant_mappings$Chromosome %in% primary_chromosomes,
+]
+
+variant_mappings_primary <- variant_mappings_primary[
+  order(variant_mappings_primary$rsID),
+]
+
+# Validate mapping completeness and uniqueness
+stopifnot(
+  !anyDuplicated(variant_mappings_primary$rsID),
+  setequal(variant_mappings_primary$rsID, credible_ids),
+  all(variant_mappings_primary$Start > 0),
+  all(variant_mappings_primary$End >= variant_mappings_primary$Start),
+  all(variant_mappings_primary$Assembly == "GRCh37")
+)
+
+# Summarize primary mapping results
+cat("\nPrimary-chromosome mapping summary:\n")
+cat("Mapping records:", nrow(variant_mappings_primary), "\n")
+cat("Unique variants:", length(unique(variant_mappings_primary$rsID)), "\n")
+cat("Excluded noncanonical mapping records:",
+    nrow(variant_mappings) - nrow(variant_mappings_primary), "\n")
+
+# Save analysis-ready mapping table
+write.csv(
+  variant_mappings_primary,
+  file.path(processed_dir, "variant_mappings_grch37_primary.csv"),
+  row.names = FALSE
+)

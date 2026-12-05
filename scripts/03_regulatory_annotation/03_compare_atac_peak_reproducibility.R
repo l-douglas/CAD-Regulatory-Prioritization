@@ -1565,3 +1565,172 @@ stopifnot(
 )
 
 
+
+library(dplyr)
+
+
+# 37. Define the six ATAC-seq samples ------------------------------------------
+
+group0_samples <- c(
+  "GSM6431135",
+  "GSM6431136",
+  "GSM6431137"
+)
+
+group1_samples <- c(
+  "GSM6431150",
+  "GSM6431151",
+  "GSM6431152"
+)
+
+all_samples <- c(group0_samples, group1_samples)
+
+
+# 38. Build one support record per consensus region ----------------------------
+
+atac_support_final <- summit_data %>%
+  distinct(consensus_region_id, sample_id, prep_group) %>%
+  group_by(consensus_region_id) %>%
+  summarise(
+    # Group-specific support counts
+    group0_samples = sum(sample_id %in% group0_samples),
+    group1_samples = sum(sample_id %in% group1_samples),
+    
+    # Individual sample support indicators
+    GSM6431135 = as.integer(any(sample_id == "GSM6431135")),
+    GSM6431136 = as.integer(any(sample_id == "GSM6431136")),
+    GSM6431137 = as.integer(any(sample_id == "GSM6431137")),
+    GSM6431150 = as.integer(any(sample_id == "GSM6431150")),
+    GSM6431151 = as.integer(any(sample_id == "GSM6431151")),
+    GSM6431152 = as.integer(any(sample_id == "GSM6431152")),
+    
+    # Readable list of contributing samples
+    supporting_samples = paste(
+      sort(unique(sample_id)),
+      collapse = ";"
+    ),
+    
+    .groups = "drop"
+  ) %>%
+  mutate(
+    n_samples = group0_samples + group1_samples,
+    n_prep_groups = as.integer(
+      (group0_samples > 0) + (group1_samples > 0)
+    )
+  )
+
+
+# 39. Combine genomic intervals and support information ------------------------
+
+atac_consensus_final <- consensus_summary %>%
+  mutate(
+    interval_width = genomic_end - genomic_start + 1L
+  ) %>%
+  select(
+    consensus_region_id,
+    component_id,
+    chromosome,
+    genomic_start,
+    genomic_end,
+    interval_width,
+    n_peaks,
+    summit_span
+  ) %>%
+  left_join(
+    atac_support_final,
+    by = "consensus_region_id"
+  ) %>%
+  select(
+    consensus_region_id,
+    component_id,
+    chromosome,
+    genomic_start,
+    genomic_end,
+    interval_width,
+    n_peaks,
+    n_samples,
+    n_prep_groups,
+    group0_samples,
+    group1_samples,
+    GSM6431135,
+    GSM6431136,
+    GSM6431137,
+    GSM6431150,
+    GSM6431151,
+    GSM6431152,
+    supporting_samples,
+    summit_span
+  ) %>%
+  arrange(chromosome, genomic_start, genomic_end)
+
+
+# 40. Validate the resulting table ---------------------------------------------
+
+# Verify sample-support counts against the original consensus summary
+support_validation <- atac_consensus_final %>%
+  select(consensus_region_id, n_samples, n_prep_groups) %>%
+  inner_join(
+    consensus_summary %>%
+      select(
+        consensus_region_id,
+        summary_n_samples = n_samples,
+        summary_n_prep_groups = n_prep_groups
+      ),
+    by = "consensus_region_id"
+  )
+
+stopifnot(
+  all(support_validation$n_samples ==
+        support_validation$summary_n_samples),
+  all(support_validation$n_prep_groups ==
+        support_validation$summary_n_prep_groups)
+)
+
+# Inspect final structure
+dim(atac_consensus_final)
+str(atac_consensus_final)
+head(atac_consensus_final)
+
+
+# 41. Save the region-level and peak-level datasets ----------------------------
+
+processed_dir <- file.path(project_root, "data", "processed")
+
+dir.create(
+  processed_dir,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+write.table(
+  atac_consensus_final,
+  file = file.path(
+    processed_dir,
+    "atac_consensus_intervals.tsv"
+  ),
+  sep = "\t",
+  quote = FALSE,
+  row.names = FALSE
+)
+
+write.table(
+  summit_data,
+  file = file.path(
+    processed_dir,
+    "atac_consensus_peak_support.tsv"
+  ),
+  sep = "\t",
+  quote = FALSE,
+  row.names = FALSE
+)
+
+# Confirm output files
+file.info(
+  file.path(
+    processed_dir,
+    c(
+      "atac_consensus_intervals.tsv",
+      "atac_consensus_peak_support.tsv"
+    )
+  )
+)[, c("size", "mtime")]
