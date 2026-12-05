@@ -554,3 +554,370 @@ coloc_result <- coloc::coloc.abf(
 # Display summary results
 print(coloc_result$summary)
 
+
+# ============================================================
+# 8. ADDITIONAL CANDIDATE CONFIGURATION
+# ============================================================
+
+candidate_targets <- data.table::data.table(
+  gene_name = c("JUND", "PTX3", "ITGA2"),
+  target_region = c(1066, 1590, 1862),
+  target_gene = c(
+    "ENSG00000130522",
+    "ENSG00000163661",
+    "ENSG00000164171"
+  )
+)
+
+# Verify FGWAS region and gene mappings
+candidate_validation <- merge(
+  candidate_targets,
+  region_data[, .(FGWAS_region, LocusName, Chr)],
+  by.x = "target_region",
+  by.y = "FGWAS_region",
+  all.x = TRUE
+)
+
+print(candidate_validation)
+
+# Verify that each gene has corresponding eQTL records
+for (i in seq_len(nrow(candidate_targets))) {
+  
+  candidate <- candidate_targets[i]
+  
+  n_eqtl <- eqtl_data[
+    FGWAS_region == candidate$target_region &
+      gene == candidate$target_gene,
+    .N
+  ]
+  
+  cat(
+    candidate$gene_name,
+    "- eQTL records:",
+    n_eqtl,
+    "\n"
+  )
+}
+
+# Verify gene annotations within each candidate region
+
+for (i in seq_len(nrow(candidate_targets))) {
+  
+  candidate <- candidate_targets[i]
+  
+  gene_check <- eqtl_data[
+    FGWAS_region == candidate$target_region &
+      gene == candidate$target_gene,
+    .(gene, gene_name)
+  ][, unique(.SD)]
+  
+  cat("\nCandidate:", candidate$gene_name, "\n")
+  cat("Expected Ensembl ID:", candidate$target_gene, "\n")
+  print(gene_check)
+}
+
+# ============================================================
+# 9. REUSABLE CANDIDATE COLOCALIZATION FUNCTION
+# ============================================================
+
+run_candidate_coloc <- function(
+    gene_name,
+    gene_id,
+    region_id,
+    gwas_data,
+    eqtl_data,
+    gwas_n = 1165690,
+    eqtl_n = 138,
+    case_fraction = 0.1557,
+    p1 = 1e-4,
+    p2 = 1e-4,
+    p12 = 1e-5
+) {
+  
+  # 1. Extract candidate-specific associations
+  gwas_region <- data.table::copy(
+    gwas_data[FGWAS_region == region_id]
+  )
+  
+  eqtl_target <- data.table::copy(
+    eqtl_data[
+      FGWAS_region == region_id &
+        gene == gene_id
+    ]
+  )
+  
+  if (nrow(gwas_region) == 0 || nrow(eqtl_target) == 0) {
+    stop("Missing GWAS or eQTL records for ", gene_name)
+  }
+  
+  # Verify gene annotation
+  observed_names <- unique(eqtl_target$gene_name)
+  
+  if (length(observed_names) != 1 ||
+      observed_names != gene_name) {
+    stop("Gene annotation mismatch for ", gene_name)
+  }
+  
+  # 2. Check variant identifier uniqueness
+  if (anyDuplicated(gwas_region$MarkerName) ||
+      anyDuplicated(eqtl_target$MarkerName)) {
+    stop("Duplicate variant identifiers detected for ", gene_name)
+  }
+  
+  # 3. Calculate MAF and remove zero-MAF variants
+  gwas_region[, MAF := pmin(Freq1, 1 - Freq1)]
+  eqtl_target[, MAF := pmin(Freq1, 1 - Freq1)]
+  
+  gwas_zero_maf <- gwas_region[MAF == 0, .N]
+  eqtl_zero_maf <- eqtl_target[MAF == 0, .N]
+  
+  gwas_valid <- gwas_region[MAF > 0]
+  eqtl_valid <- eqtl_target[MAF > 0]
+  
+  # 4. Identify shared variants
+  shared_variants <- intersect(
+    gwas_valid$MarkerName,
+    eqtl_valid$MarkerName
+  )
+  
+  if (length(shared_variants) == 0) {
+    stop("No shared variants available for ", gene_name)
+  }
+  
+  gwas_shared <- gwas_valid[
+    MarkerName %in% shared_variants
+  ]
+  
+  eqtl_shared <- eqtl_valid[
+    MarkerName %in% shared_variants
+  ]
+  
+  data.table::setorder(gwas_shared, MarkerName)
+  data.table::setorder(eqtl_shared, MarkerName)
+  
+  if (!identical(
+    gwas_shared$MarkerName,
+    eqtl_shared$MarkerName
+  )) {
+    stop("Variant ordering mismatch for ", gene_name)
+  }
+  
+  # 5. Check selected eQTL statistics
+  if (!all(eqtl_shared$selected_stats_valid)) {
+    stop("Invalid selected eQTL statistics for ", gene_name)
+  }
+  
+  # 6. Check allele-pair consistency
+  marker_parts <- data.table::tstrsplit(
+    gwas_shared$MarkerName,
+    "_",
+    fixed = TRUE
+  )
+  
+  if (length(marker_parts) != 3) {
+    stop("Unexpected MarkerName format for ", gene_name)
+  }
+  
+  allele_check <- data.table::data.table(
+    Marker_Allele1 = toupper(marker_parts[[2]]),
+    Marker_Allele2 = toupper(marker_parts[[3]]),
+    GWAS_Allele1 = toupper(gwas_shared$Allele1),
+    GWAS_Allele2 = toupper(gwas_shared$Allele2)
+  )
+  
+  allele_check[, exact_match :=
+                 Marker_Allele1 == GWAS_Allele1 &
+                 Marker_Allele2 == GWAS_Allele2
+  ]
+  
+  allele_check[, reversed_match :=
+                 Marker_Allele1 == GWAS_Allele2 &
+                 Marker_Allele2 == GWAS_Allele1
+  ]
+  
+  allele_check[, allele_pair_match :=
+                 exact_match | reversed_match
+  ]
+  
+  if (!all(allele_check$allele_pair_match)) {
+    stop("Unmatched allele pairs detected for ", gene_name)
+  }
+  
+  # 7. Construct coloc datasets
+  gwas_coloc <- list(
+    snp = gwas_shared$MarkerName,
+    beta = gwas_shared$Effect,
+    varbeta = gwas_shared$StdErr^2,
+    MAF = gwas_shared$MAF,
+    N = gwas_n,
+    type = "cc",
+    s = case_fraction
+  )
+  
+  eqtl_coloc <- list(
+    snp = eqtl_shared$MarkerName,
+    beta = eqtl_shared$selected_beta,
+    varbeta = eqtl_shared$selected_se^2,
+    MAF = eqtl_shared$MAF,
+    N = eqtl_n,
+    type = "quant"
+  )
+  
+  # Validate numerical inputs
+  if (!all(is.finite(gwas_coloc$beta)) ||
+      !all(is.finite(gwas_coloc$varbeta)) ||
+      !all(is.finite(eqtl_coloc$beta)) ||
+      !all(is.finite(eqtl_coloc$varbeta)) ||
+      any(gwas_coloc$varbeta <= 0) ||
+      any(eqtl_coloc$varbeta <= 0)) {
+    stop("Invalid coloc input statistics for ", gene_name)
+  }
+  
+  # 8. Run colocalization
+  coloc_result <- coloc::coloc.abf(
+    dataset1 = gwas_coloc,
+    dataset2 = eqtl_coloc,
+    p1 = p1,
+    p2 = p2,
+    p12 = p12
+  )
+  
+  # 9. Return results and diagnostics
+  list(
+    candidate = gene_name,
+    gene_id = gene_id,
+    region = region_id,
+    
+    qc = list(
+      gwas_variants = nrow(gwas_region),
+      eqtl_variants = nrow(eqtl_target),
+      gwas_zero_maf = gwas_zero_maf,
+      eqtl_zero_maf = eqtl_zero_maf,
+      gwas_retained = nrow(gwas_valid),
+      eqtl_retained = nrow(eqtl_valid),
+      shared_variants = length(shared_variants),
+      exact_allele_matches = sum(allele_check$exact_match),
+      reversed_allele_matches = sum(allele_check$reversed_match),
+      unmatched_alleles = sum(!allele_check$allele_pair_match)
+    ),
+    
+    coloc_summary = coloc_result$summary,
+    coloc_result = coloc_result
+  )
+}
+
+
+# ============================================================
+# 10. TEST REUSABLE FUNCTION WITH JUND
+# ============================================================
+
+jund_result <- run_candidate_coloc(
+  gene_name = "JUND",
+  gene_id = "ENSG00000130522",
+  region_id = 1066,
+  gwas_data = gwas_data,
+  eqtl_data = eqtl_data
+)
+
+print(jund_result$qc)
+print(jund_result$coloc_summary)
+
+# ============================================================
+# 11. TEST REUSABLE FUNCTION WITH PTX3
+# ============================================================
+
+ptx3_result <- run_candidate_coloc(
+  gene_name = "PTX3",
+  gene_id = "ENSG00000163661",
+  region_id = 1590,
+  gwas_data = gwas_data,
+  eqtl_data = eqtl_data
+)
+
+print(ptx3_result$qc)
+print(ptx3_result$coloc_summary)
+
+# ============================================================
+# 12. TEST REUSABLE FUNCTION WITH ITGA2
+# ============================================================
+
+itga2_result <- run_candidate_coloc(
+  gene_name = "ITGA2",
+  gene_id = "ENSG00000164171",
+  region_id = 1862,
+  gwas_data = gwas_data,
+  eqtl_data = eqtl_data
+)
+
+print(itga2_result$qc)
+print(itga2_result$coloc_summary)
+
+
+# ============================================================
+# 13. INVESTIGATE ALTERNATIVE PRIORS
+# ============================================================
+
+# Candidate definitions
+candidates <- data.frame(
+  gene_name = c("TCF21", "JUND", "PTX3", "ITGA2"),
+  gene_id = c(
+    "ENSG00000118526",
+    "ENSG00000130522",
+    "ENSG00000163661",
+    "ENSG00000164171"
+  ),
+  region_id = c(2108, 1066, 1590, 1862)
+)
+
+# Shared-variant prior sensitivity grid
+p12_values <- c(1e-6, 1e-5, 5e-5)
+
+# Store sensitivity results
+sensitivity_results <- list()
+
+for (i in seq_len(nrow(candidates))) {
+  
+  for (p12 in p12_values) {
+    
+    gene <- candidates[i, ]
+    
+    result_name <- paste(
+      gene$gene_name,
+      format(p12, scientific = TRUE),
+      sep = "_"
+    )
+    
+    sensitivity_results[[result_name]] <- run_candidate_coloc(
+      gene_name = gene$gene_name,
+      gene_id = gene$gene_id,
+      region_id = gene$region_id,
+      gwas_data = gwas_data,
+      eqtl_data = eqtl_data,
+      p1 = 1e-4,
+      p2 = 1e-4,
+      p12 = p12
+    )
+  }
+}
+
+# Extract posterior probabilities into comparison table
+
+sensitivity_summary <- do.call(
+  rbind,
+  lapply(names(sensitivity_results), function(x) {
+    
+    result <- sensitivity_results[[x]]
+    parts <- strsplit(x, "_", fixed = TRUE)[[1]]
+    
+    data.frame(
+      candidate = parts[1],
+      p12 = parts[2],
+      PP_H1 = unname(result$coloc_summary["PP.H1.abf"]),
+      PP_H2 = unname(result$coloc_summary["PP.H2.abf"]),
+      PP_H3 = unname(result$coloc_summary["PP.H3.abf"]),
+      PP_H4 = unname(result$coloc_summary["PP.H4.abf"])
+    )
+  })
+)
+
+print(sensitivity_summary)
