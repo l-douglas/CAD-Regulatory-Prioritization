@@ -86,6 +86,12 @@ required_packages <- c(
   "coloc"
 )
 
+# Load required packages
+suppressPackageStartupMessages({
+  library(data.table)
+  library(coloc)
+})
+
 # Check package availability
 missing_packages <- required_packages[
   !vapply(
@@ -921,3 +927,185 @@ sensitivity_summary <- do.call(
 )
 
 print(sensitivity_summary)
+
+
+# ============================================================
+# 14. EXPORT COLOCALIZATION RESULTS AND QC
+# ============================================================
+
+# Extract a standardized result row from each sensitivity-analysis object
+extract_coloc_row <- function(x) {
+  
+  posterior <- x$coloc_summary
+  priors <- x$coloc_result$priors
+  
+  data.frame(
+    candidate = x$candidate,
+    gene_id = x$gene_id,
+    region_id = x$region,
+    nsnps = unname(posterior["nsnps"]),
+    p1 = unname(priors["p1"]),
+    p2 = unname(priors["p2"]),
+    p12 = unname(priors["p12"]),
+    PP_H0 = unname(posterior["PP.H0.abf"]),
+    PP_H1 = unname(posterior["PP.H1.abf"]),
+    PP_H2 = unname(posterior["PP.H2.abf"]),
+    PP_H3 = unname(posterior["PP.H3.abf"]),
+    PP_H4 = unname(posterior["PP.H4.abf"]),
+    stringsAsFactors = FALSE
+  )
+}
+
+# Build complete sensitivity table
+coloc_prior_sensitivity <- data.table::rbindlist(
+  lapply(sensitivity_results, extract_coloc_row)
+)
+
+# Identify results using the primary prior configuration
+primary_prior_results <- coloc_prior_sensitivity[
+  abs(p12 - prior_p12) < 1e-12
+]
+
+# Validate one result per candidate
+if (
+  nrow(primary_prior_results) != nrow(candidates) ||
+  anyDuplicated(primary_prior_results$candidate) > 0 ||
+  length(setdiff(candidates$gene_name, primary_prior_results$candidate)) > 0
+) {
+  stop(
+    "Primary-prior results do not contain exactly one row per candidate.",
+    call. = FALSE
+  )
+}
+
+# Order candidates consistently with the candidate definition
+primary_prior_results[, candidate_order := match(
+  candidate, candidates$gene_name
+)]
+
+data.table::setorder(primary_prior_results, candidate_order)
+
+coloc_candidate_summary <- primary_prior_results[
+  , !"candidate_order"
+]
+
+# Build candidate-level QC table
+coloc_candidate_qc <- data.table::rbindlist(
+  lapply(sensitivity_results[
+    match(
+      paste(
+        candidates$gene_name,
+        format(prior_p12, scientific = TRUE),
+        sep = "_"
+      ),
+      names(sensitivity_results)
+    )
+  ], function(x) {
+    
+    qc <- x$qc
+    
+    data.frame(
+      candidate = x$candidate,
+      gene_id = x$gene_id,
+      region_id = x$region,
+      gwas_variants = qc$gwas_variants,
+      eqtl_variants = qc$eqtl_variants,
+      gwas_zero_maf = qc$gwas_zero_maf,
+      eqtl_zero_maf = qc$eqtl_zero_maf,
+      gwas_retained = qc$gwas_retained,
+      eqtl_retained = qc$eqtl_retained,
+      shared_variants = qc$shared_variants,
+      exact_allele_matches = qc$exact_allele_matches,
+      reversed_allele_matches = qc$reversed_allele_matches,
+      unmatched_alleles = qc$unmatched_alleles,
+      stringsAsFactors = FALSE
+    )
+  })
+)
+
+# Identify the sensitivity-analysis objects using the primary prior
+expected_candidates <- candidates$gene_name
+
+primary_sensitivity_objects <- lapply(expected_candidates, function(g) {
+  
+  matches <- Filter(function(x) {
+    identical(x$candidate, g) &&
+      abs(unname(x$coloc_result$priors["p12"]) - prior_p12) < 1e-12
+  }, sensitivity_results)
+  
+  if (length(matches) != 1) {
+    stop(
+      paste("Expected exactly one primary-prior result for", g),
+      call. = FALSE
+    )
+  }
+  
+  matches[[1]]
+})
+
+names(primary_sensitivity_objects) <- expected_candidates
+
+# Confirm QC and colocalization shared-variant counts agree
+qc_check <- merge(
+  coloc_candidate_summary[
+    , .(candidate, nsnps)
+  ],
+  coloc_candidate_qc[
+    , .(candidate, shared_variants)
+  ],
+  by = "candidate"
+)
+
+if (
+  nrow(qc_check) != nrow(candidates) ||
+  anyDuplicated(qc_check$candidate) > 0 ||
+  !setequal(qc_check$candidate, candidates$gene_name) ||
+  anyNA(qc_check$nsnps) ||
+  anyNA(qc_check$shared_variants) ||
+  any(qc_check$nsnps != qc_check$shared_variants)
+) {
+  stop(
+    "QC shared-variant counts do not agree with colocalization results.",
+    call. = FALSE
+  )
+}
+
+# Order sensitivity results by candidate and prior
+coloc_prior_sensitivity[, candidate_order := match(
+  candidate, candidates$gene_name
+)]
+
+data.table::setorder(
+  coloc_prior_sensitivity,
+  candidate_order,
+  p12
+)
+
+coloc_prior_sensitivity[, candidate_order := NULL]
+
+# Export tables
+dir.create(
+  results_table_dir,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+data.table::fwrite(
+  coloc_candidate_summary,
+  file.path(results_table_dir, "coloc_candidate_summary.tsv"),
+  sep = "\t"
+)
+
+data.table::fwrite(
+  coloc_prior_sensitivity,
+  file.path(results_table_dir, "coloc_prior_sensitivity.tsv"),
+  sep = "\t"
+)
+
+data.table::fwrite(
+  coloc_candidate_qc,
+  file.path(results_table_dir, "coloc_candidate_qc.tsv"),
+  sep = "\t"
+)
+
+message("Colocalization results and QC tables exported successfully.")

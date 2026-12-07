@@ -13,7 +13,19 @@ library(readxl)
 # 1. Define project paths
 # ------------------------------------------------------------
 
-project_dir <- "/home/ldouglas/cad-regulatory-prioritization"
+project_dir <- getwd()
+
+required_inputs <- c(
+  file.path(project_dir, "data/raw/credible_sets_only.xlsx"),
+  file.path(project_dir, "data/external/aragam_2022/CAD_GWAS_primary_discovery_meta.tsv")
+)
+
+if (!all(file.exists(required_inputs))) {
+  stop(
+    "Project directory does not appear to be the project root. ",
+    "Set the working directory to the project root before running this script."
+  )
+}
 
 regions_file <- file.path(
   project_dir,

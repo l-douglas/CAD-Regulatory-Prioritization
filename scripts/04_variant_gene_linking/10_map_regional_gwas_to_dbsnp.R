@@ -9,7 +9,25 @@ library(data.table)
 # 1. Define paths
 # ------------------------------------------------------------
 
-project_dir <- "/home/ldouglas/cad-regulatory-prioritization"
+project_dir <- getwd()
+
+required_inputs <- c(
+  file.path(
+    project_dir,
+    "data/interim/aragam_regional_gwas/aragam_cad_gwas_regional_associations.csv"
+  ),
+  file.path(
+    project_dir,
+    "data/interim/dbsnp_mapping/regional_gwas_dbsnp_records.tsv"
+  )
+)
+
+if (!all(file.exists(required_inputs))) {
+  stop(
+    "Project directory or required input files could not be located. ",
+    "Set the working directory to the project root and verify that both inputs exist."
+  )
+}
 
 gwas_file <- file.path(
   project_dir,
