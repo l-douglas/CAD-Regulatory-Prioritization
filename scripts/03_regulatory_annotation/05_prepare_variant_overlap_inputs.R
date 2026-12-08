@@ -1,3 +1,22 @@
+
+# ============================================================
+# 05_prepare_variant_overlap_inputs.R
+#
+# Purpose:
+# Classify CAD credible-set variants for overlap with TeloHAEC
+# ATAC-seq and H3k27ac consensus intervals.
+#
+# Genome assembly: GRCh37
+# Regulatory interval coordinates: one-based, closed
+# ============================================================
+
+
+processed_dir <- file.path(
+  project_root,
+  "data",
+  "processed"
+)
+
 # Load primary-chromosome variant mappings
 variant_mappings_primary <- read.csv(
   file.path(processed_dir, "variant_mappings_grch37_primary.csv"),
@@ -110,230 +129,537 @@ with(
   table(length_variable, has_empty_allele)
 )
 
+
 # ------------------------------------------------------------
-# Prepare standardized variant annotations
+# Classify variants and prepare overlap coordinates
 # ------------------------------------------------------------
 
 variant_annotation <- as.data.frame(variant_mappings_primary)
 
-# Helper: convert allele strings to lengths, treating "-" as empty
-get_allele_lengths <- function(x) {
-  alleles <- strsplit(x, "/", fixed = TRUE)[[1]]
-  ifelse(alleles == "-", 0L, nchar(alleles))
+# Preserve original coordinates explicitly
+variant_annotation$Start_original <- variant_annotation$Start
+variant_annotation$End_original <- variant_annotation$End
+
+# Helper: parse an allele string, treating "-" as an empty allele
+parse_alleles <- function(x) {
+  
+  if (is.na(x) || x == "") {
+    return(character(0))
+  }
+  
+  strsplit(x, "/", fixed = TRUE)[[1]]
 }
 
-# Initialize annotation columns
+allele_length <- function(x) {
+  ifelse(x == "-", 0L, nchar(x))
+}
+
+# Initialize annotation fields
 variant_annotation$n_alleles <- NA_integer_
 variant_annotation$is_multiallelic <- NA
 variant_annotation$has_empty_allele <- NA
 variant_annotation$allele_length_variable <- NA
-variant_annotation$variant_class <- NA_character_
-variant_annotation$classification_basis <- NA_character_
+variant_annotation$variant_class <- "Unresolved"
+variant_annotation$classification_basis <- "Unavailable"
+variant_annotation$allele_representation <- "Unavailable"
 
+variant_annotation$reference_allele <- NA_character_
+variant_annotation$alternate_alleles <- NA_character_
+
+# Classify alleles using the first allele as the reference allele
 for (i in seq_len(nrow(variant_annotation))) {
   
-  ref <- variant_annotation$REF[i]
-  alt <- variant_annotation$ALT[i]
   allele_string <- variant_annotation$Allele_string[i]
   
-  # Prefer explicit REF/ALT when both are available
-  if (!is.na(ref) && ref != "" &&
-      !is.na(alt) && alt != "") {
+  if (!is.na(allele_string) && allele_string != "") {
     
-    alleles <- c(ref, alt)
-    lengths <- nchar(alleles)
-    
-    variant_annotation$classification_basis[i] <- "REF_ALT"
-    
-    variant_annotation$n_alleles[i] <- 2L
-    variant_annotation$is_multiallelic[i] <- FALSE
-    variant_annotation$has_empty_allele[i] <- FALSE
-    variant_annotation$allele_length_variable[i] <-
-      length(unique(lengths)) > 1
-    
-    if (lengths[1] == lengths[2]) {
-      variant_annotation$variant_class[i] <-
-        if (lengths[1] == 1) "SNP" else "MNV"
-    } else if (lengths[2] > lengths[1]) {
-      variant_annotation$variant_class[i] <- "Insertion"
-    } else {
-      variant_annotation$variant_class[i] <- "Deletion"
-    }
-    
-  } else if (!is.na(allele_string) && allele_string != "") {
-    
-    alleles <- strsplit(allele_string, "/", fixed = TRUE)[[1]]
-    lengths <- ifelse(alleles == "-", 0L, nchar(alleles))
-    
-    variant_annotation$classification_basis[i] <-
-      "Allele_string"
-    
-    variant_annotation$n_alleles[i] <- length(alleles)
-    variant_annotation$is_multiallelic[i] <-
-      length(alleles) > 2
-    variant_annotation$has_empty_allele[i] <-
-      any(alleles == "-")
-    variant_annotation$allele_length_variable[i] <-
-      length(unique(lengths)) > 1
-    
-    if (length(unique(lengths)) > 1) {
-      variant_annotation$variant_class[i] <-
-        "Length-variable"
-    } else if (lengths[1] == 1) {
-      variant_annotation$variant_class[i] <- "SNP"
-    } else {
-      variant_annotation$variant_class[i] <-
-        "Equal-length multibase"
-    }
-  }
-}
-
-# Inspect classification results
-table(variant_annotation$variant_class, useNA = "ifany")
-
-table(
-  variant_annotation$variant_class,
-  variant_annotation$classification_basis,
-  useNA = "ifany"
-)
-
-# Check multiallelic and length-variable counts
-table(variant_annotation$is_multiallelic, useNA = "ifany")
-table(variant_annotation$allele_length_variable, useNA = "ifany")
-
-# Inspect all length-variable variants
-variant_annotation[
-  variant_annotation$variant_class == "Length-variable",
-  c(
-    "rsID",
-    "Chromosome",
-    "Start",
-    "End",
-    "Allele_string",
-    "n_alleles",
-    "is_multiallelic",
-    "has_empty_allele",
-    "classification_basis"
-  )
-]
-
-# Add a more detailed allele representation category
-variant_annotation$allele_representation <- NA_character_
-
-for (i in seq_len(nrow(variant_annotation))) {
-  
-  if (variant_annotation$classification_basis[i] == "REF_ALT") {
-    
-    variant_annotation$allele_representation[i] <- "Explicit REF/ALT"
-    
-  } else if (variant_annotation$has_empty_allele[i]) {
-    
-    variant_annotation$allele_representation[i] <-
-      "Allele string with empty allele"
-    
-  } else if (variant_annotation$allele_length_variable[i]) {
-    
-    variant_annotation$allele_representation[i] <-
-      "Allele string with variable lengths"
+    alleles <- parse_alleles(allele_string)
+    basis <- "Allele_string"
     
   } else {
     
-    variant_annotation$allele_representation[i] <-
-      "Allele string with equal lengths"
+    ref <- variant_annotation$REF[i]
+    alt <- variant_annotation$ALT[i]
+    
+    if (is.na(ref) || ref == "" ||
+        is.na(alt) || alt == "") {
+      next
+    }
+    
+    # Support comma-separated alternate alleles
+    alleles <- c(ref, strsplit(alt, ",", fixed = TRUE)[[1]])
+    basis <- "REF_ALT"
   }
+  
+  if (length(alleles) < 2) {
+    next
+  }
+  
+  lengths <- allele_length(alleles)
+  ref_length <- lengths[1]
+  alt_lengths <- lengths[-1]
+  
+  variant_annotation$n_alleles[i] <- length(alleles)
+  variant_annotation$is_multiallelic[i] <- length(alleles) > 2
+  variant_annotation$has_empty_allele[i] <- any(alleles == "-")
+  variant_annotation$allele_length_variable[i] <-
+    length(unique(lengths)) > 1
+  
+  variant_annotation$classification_basis[i] <- basis
+  variant_annotation$reference_allele[i] <- alleles[1]
+  variant_annotation$alternate_alleles[i] <-
+    paste(alleles[-1], collapse = "/")
+  
+  if (all(alt_lengths == ref_length)) {
+    
+    if (ref_length == 1) {
+      variant_annotation$variant_class[i] <- "SNP"
+    } else {
+      variant_annotation$variant_class[i] <- "MNV"
+    }
+    
+  } else if (all(alt_lengths > ref_length)) {
+    
+    variant_annotation$variant_class[i] <- "Insertion"
+    
+  } else if (all(alt_lengths < ref_length)) {
+    
+    variant_annotation$variant_class[i] <- "Deletion"
+    
+  } else {
+    
+    variant_annotation$variant_class[i] <- "Complex_length_variable"
+  }
+  
+  variant_annotation$allele_representation[i] <-
+    if (basis == "Allele_string") {
+      "Ensembl allele string"
+    } else {
+      "Explicit REF/ALT"
+    }
 }
 
-# Summarize representation categories
-table(variant_annotation$allele_representation)
+# ------------------------------------------------------------
+# Initialize overlap-coordinate fields
+# ------------------------------------------------------------
 
-# Summarize coordinate relationships for length-variable variants
-with(
-  variant_annotation[
-    variant_annotation$variant_class %in%
-      c("Insertion", "Length-variable"),
-  ],
-  table(End - Start)
+variant_annotation$overlap_start <- NA_real_
+variant_annotation$overlap_end <- NA_real_
+variant_annotation$overlap_method <- "Unresolved"
+variant_annotation$overlap_ready <- FALSE
+
+# SNPs: conventional one-base reference position
+is_snp <- variant_annotation$variant_class == "SNP" &
+  !is.na(variant_annotation$Start_original) &
+  variant_annotation$Start_original == variant_annotation$End_original
+
+variant_annotation$overlap_start[is_snp] <-
+  variant_annotation$Start_original[is_snp]
+
+variant_annotation$overlap_end[is_snp] <-
+  variant_annotation$End_original[is_snp]
+
+variant_annotation$overlap_method[is_snp] <- "Single_base"
+variant_annotation$overlap_ready[is_snp] <- TRUE
+
+# MNVs: retain the mapped reference span when valid
+is_mnv <- variant_annotation$variant_class == "MNV" &
+  !is.na(variant_annotation$Start_original) &
+  !is.na(variant_annotation$End_original) &
+  variant_annotation$Start_original <= variant_annotation$End_original
+
+variant_annotation$overlap_start[is_mnv] <-
+  variant_annotation$Start_original[is_mnv]
+
+variant_annotation$overlap_end[is_mnv] <-
+  variant_annotation$End_original[is_mnv]
+
+variant_annotation$overlap_method[is_mnv] <- "Reference_span"
+variant_annotation$overlap_ready[is_mnv] <- TRUE
+
+# Insertions: represent Start = End + 1 as a breakpoint.
+# These coordinates are boundaries, not ordinary reference bases.
+is_insertion_breakpoint <-
+  variant_annotation$variant_class == "Insertion" &
+  !is.na(variant_annotation$Start_original) &
+  !is.na(variant_annotation$End_original) &
+  variant_annotation$Start_original ==
+  variant_annotation$End_original + 1
+
+variant_annotation$overlap_start[is_insertion_breakpoint] <-
+  variant_annotation$Start_original[is_insertion_breakpoint]
+
+variant_annotation$overlap_end[is_insertion_breakpoint] <-
+  variant_annotation$Start_original[is_insertion_breakpoint]
+
+variant_annotation$overlap_method[is_insertion_breakpoint] <-
+  "Insertion_breakpoint"
+
+variant_annotation$overlap_ready[is_insertion_breakpoint] <- TRUE
+
+# Deletions: use the mapped reference span only when its width
+# agrees with the reference allele length.
+is_deletion_candidate <-
+  variant_annotation$variant_class == "Deletion" &
+  !is.na(variant_annotation$Start_original) &
+  !is.na(variant_annotation$End_original) &
+  variant_annotation$Start_original <= variant_annotation$End_original
+
+deletion_width <- with(
+  variant_annotation,
+  End_original - Start_original + 1
 )
 
-# Correct classification of equal-length allele strings
-for (i in seq_len(nrow(variant_annotation))) {
-  
-  if (variant_annotation$classification_basis[i] ==
-      "Allele_string" &&
-      !variant_annotation$allele_length_variable[i]) {
+reference_width <- nchar(variant_annotation$reference_allele)
+
+is_deletion <- is_deletion_candidate &
+  deletion_width == reference_width
+
+variant_annotation$overlap_start[is_deletion] <-
+  variant_annotation$Start_original[is_deletion]
+
+variant_annotation$overlap_end[is_deletion] <-
+  variant_annotation$End_original[is_deletion]
+
+variant_annotation$overlap_method[is_deletion] <-
+  "Deletion_reference_span"
+
+variant_annotation$overlap_ready[is_deletion] <- TRUE
+
+# Explicit insertion breakpoint coordinates
+variant_annotation$breakpoint_left <- NA_real_
+variant_annotation$breakpoint_right <- NA_real_
+
+# ------------------------------------------------------------
+# Unanchored insertions: Start == End + 1
+# ------------------------------------------------------------
+
+is_unanchored_insertion <-
+  variant_annotation$variant_class == "Insertion" &
+  variant_annotation$Start_original ==
+  variant_annotation$End_original + 1 &
+  variant_annotation$reference_allele == "-"
+
+variant_annotation$breakpoint_left[is_unanchored_insertion] <-
+  variant_annotation$End_original[is_unanchored_insertion]
+
+variant_annotation$breakpoint_right[is_unanchored_insertion] <-
+  variant_annotation$Start_original[is_unanchored_insertion]
+
+variant_annotation$overlap_method[is_unanchored_insertion] <-
+  "Unanchored_insertion_breakpoint"
+
+variant_annotation$overlap_ready[is_unanchored_insertion] <- TRUE
+
+# ------------------------------------------------------------
+# Anchored insertions: reference span followed by inserted sequence
+# ------------------------------------------------------------
+
+is_anchored_insertion <-
+  variant_annotation$variant_class == "Insertion" &
+  variant_annotation$Start_original <=
+  variant_annotation$End_original &
+  !is.na(variant_annotation$reference_allele) &
+  variant_annotation$reference_allele != "-"
+
+# Confirm reference allele length matches the mapped span
+reference_span <- 
+  variant_annotation$End_original -
+  variant_annotation$Start_original + 1
+
+reference_length <- nchar(
+  variant_annotation$reference_allele
+)
+
+reference_span_matches <-
+  reference_span == reference_length
+
+# Confirm every alternate allele begins with the reference allele
+alternate_prefix_matches <- vapply(
+  seq_len(nrow(variant_annotation)),
+  function(i) {
+    if (!is_anchored_insertion[i]) return(FALSE)
     
-    alleles <- strsplit(
-      variant_annotation$Allele_string[i],
+    ref <- variant_annotation$reference_allele[i]
+    alts <- strsplit(
+      variant_annotation$alternate_alleles[i],
       "/",
       fixed = TRUE
     )[[1]]
     
-    allele_lengths <- ifelse(
-      alleles == "-",
-      0L,
-      nchar(alleles)
-    )
-    
-    if (all(allele_lengths == 1)) {
-      variant_annotation$variant_class[i] <- "SNP"
-    } else {
-      variant_annotation$variant_class[i] <-
-        "Equal-length multibase"
-    }
-  }
-}
+    length(alts) > 0 && all(startsWith(alts, ref))
+  },
+  logical(1)
+)
 
-# Recheck classifications
-table(variant_annotation$variant_class, useNA = "ifany")
+is_valid_anchored_insertion <-
+  is_anchored_insertion &
+  reference_span_matches &
+  alternate_prefix_matches
 
-# Examine allele lengths among equal-length allele strings
-equal_length_variants <- variant_annotation[
-  variant_annotation$classification_basis == "Allele_string" &
-    !variant_annotation$allele_length_variable,
-]
+# Breakpoint is immediately after the reference span
+variant_annotation$breakpoint_left[is_valid_anchored_insertion] <-
+  variant_annotation$End_original[is_valid_anchored_insertion]
 
-equal_allele_lengths <- unlist(
-  lapply(
-    strsplit(equal_length_variants$Allele_string, "/", fixed = TRUE),
-    function(x) ifelse(x == "-", 0L, nchar(x))
+variant_annotation$breakpoint_right[is_valid_anchored_insertion] <-
+  variant_annotation$End_original[is_valid_anchored_insertion] + 1
+
+variant_annotation$overlap_method[is_valid_anchored_insertion] <-
+  "Anchored_insertion_breakpoint"
+
+variant_annotation$overlap_ready[is_valid_anchored_insertion] <- TRUE
+
+
+# ------------------------------------------------------------
+# Final variant classification and overlap-readiness QC
+# ------------------------------------------------------------
+
+cat("\n--- Variant classification ---\n")
+print(table(variant_annotation$variant_class, useNA = "ifany"))
+
+cat("\n--- Overlap readiness by variant class ---\n")
+print(
+  with(
+    variant_annotation,
+    table(variant_class, overlap_ready, useNA = "ifany")
   )
 )
 
-table(equal_allele_lengths)
+cat("\n--- Overlap methods ---\n")
+print(table(variant_annotation$overlap_method, useNA = "ifany"))
+
+cat("\n--- Total variant count ---\n")
+print(nrow(variant_annotation))
+
+cat("\n--- Overlap-ready variants ---\n")
+print(sum(variant_annotation$overlap_ready))
+
+cat("\n--- Unresolved variants ---\n")
+print(sum(!variant_annotation$overlap_ready))
 
 # ------------------------------------------------------------
-# Validate variant annotation table
+# Insertion breakpoint QC
+# ------------------------------------------------------------
+
+insertion_variants <- variant_annotation[
+  variant_annotation$variant_class == "Insertion",
+  c(
+    "rsID",
+    "Chromosome",
+    "Start_original",
+    "End_original",
+    "reference_allele",
+    "alternate_alleles",
+    "breakpoint_left",
+    "breakpoint_right",
+    "overlap_method",
+    "overlap_ready"
+  )
+]
+
+cat("\n--- Insertion breakpoint counts ---\n")
+print(table(insertion_variants$overlap_method, useNA = "ifany"))
+
+cat("\n--- Insertion readiness ---\n")
+print(table(insertion_variants$overlap_ready, useNA = "ifany"))
+
+cat("\n--- All insertion records ---\n")
+print(insertion_variants)
+
+# ------------------------------------------------------------
+# SNP coordinate QC
+# ------------------------------------------------------------
+
+snp_variants <- variant_annotation[
+  variant_annotation$variant_class == "SNP",
+]
+
+cat("\n--- SNP coordinate checks ---\n")
+
+print(
+  c(
+    total_snps = nrow(snp_variants),
+    valid_single_base = sum(
+      snp_variants$overlap_start == snp_variants$overlap_end,
+      na.rm = TRUE
+    ),
+    missing_overlap_coordinates = sum(
+      is.na(snp_variants$overlap_start) |
+        is.na(snp_variants$overlap_end)
+    )
+  )
+)
+
+# ------------------------------------------------------------
+# Deletion coordinate QC
+# ------------------------------------------------------------
+
+deletion_variants <- variant_annotation[
+  variant_annotation$variant_class == "Deletion",
+]
+
+cat("\n--- Deletion coordinate checks ---\n")
+print(
+  deletion_variants[
+    ,
+    c(
+      "rsID",
+      "Start_original",
+      "End_original",
+      "reference_allele",
+      "overlap_start",
+      "overlap_end",
+      "overlap_method",
+      "overlap_ready"
+    )
+  ]
+)
+
+# ------------------------------------------------------------
+# Unresolved variant QC
+# ------------------------------------------------------------
+
+unresolved_variants <- variant_annotation[
+  !variant_annotation$overlap_ready,
+  c(
+    "rsID",
+    "Chromosome",
+    "Start_original",
+    "End_original",
+    "Allele_string",
+    "variant_class",
+    "classification_basis",
+    "overlap_method"
+  )
+]
+
+cat("\n--- Unresolved variant count ---\n")
+print(nrow(unresolved_variants))
+
+cat("\n--- Unresolved variant classes ---\n")
+print(table(unresolved_variants$variant_class, useNA = "ifany"))
+
+cat("\n--- Unresolved records ---\n")
+print(unresolved_variants)
+
+
+# ------------------------------------------------------------
+# General coordinate QC
+# ------------------------------------------------------------
+
+cat("\n--- Missing chromosome values ---\n")
+print(sum(is.na(variant_annotation$Chromosome)))
+
+cat("\n--- Chromosome labels ---\n")
+print(sort(unique(variant_annotation$Chromosome)))
+
+cat("\n--- Missing original coordinates ---\n")
+print(
+  sum(
+    is.na(variant_annotation$Start_original) |
+      is.na(variant_annotation$End_original)
+  )
+)
+
+cat("\n--- Missing overlap coordinates among ready variants ---\n")
+print(
+  sum(
+    variant_annotation$overlap_ready &
+      (
+        is.na(variant_annotation$overlap_start) |
+          is.na(variant_annotation$overlap_end)
+      )
+  )
+)
+
+cat("\n--- Missing insertion breakpoint coordinates ---\n")
+print(
+  sum(
+    variant_annotation$variant_class == "Insertion" &
+      (
+        is.na(variant_annotation$breakpoint_left) |
+          is.na(variant_annotation$breakpoint_right)
+      )
+  )
+)
+
+# SNPs and deletions should have ordinary overlap coordinates
+interval_ready <- variant_annotation$overlap_ready &
+  variant_annotation$variant_class %in% c("SNP", "Deletion")
+
+cat(
+  "Missing interval coordinates among SNPs/deletions:",
+  sum(
+    interval_ready &
+      (is.na(variant_annotation$overlap_start) |
+         is.na(variant_annotation$overlap_end))
+  ),
+  "\n"
+)
+
+# Insertions should have breakpoint coordinates
+insertion_ready <- variant_annotation$overlap_ready &
+  variant_annotation$variant_class == "Insertion"
+
+cat(
+  "Missing breakpoint coordinates among insertions:",
+  sum(
+    insertion_ready &
+      (is.na(variant_annotation$breakpoint_left) |
+         is.na(variant_annotation$breakpoint_right))
+  ),
+  "\n"
+)
+
+
+# ------------------------------------------------------------
+# Final validation and output
 # ------------------------------------------------------------
 
 stopifnot(
   nrow(variant_annotation) == 1514,
   !anyDuplicated(variant_annotation$rsID),
-  !anyNA(variant_annotation$variant_class),
-  !anyNA(variant_annotation$classification_basis),
-  sum(variant_annotation$variant_class == "SNP") == 1471,
-  sum(variant_annotation$variant_class == "Insertion") == 20,
-  sum(variant_annotation$variant_class == "Length-variable") == 23
-)
-
-# Confirm all variants retain GRCh37 coordinates
-stopifnot(
   all(variant_annotation$Assembly == "GRCh37"),
-  all(variant_annotation$Assembly_verified)
+  all(variant_annotation$Assembly_verified),
+  sum(variant_annotation$overlap_ready) == 1504,
+  sum(variant_annotation$variant_class == "SNP") == 1471,
+  sum(variant_annotation$variant_class == "Insertion") == 32,
+  sum(variant_annotation$variant_class == "Deletion") == 1,
+  sum(variant_annotation$variant_class ==
+        "Complex_length_variable") == 10
 )
 
-# Confirm original mapping records are retained
+# Method-specific coordinate validation
+interval_ready <- variant_annotation$overlap_ready &
+  variant_annotation$variant_class %in% c("SNP", "Deletion")
+
+insertion_ready <- variant_annotation$overlap_ready &
+  variant_annotation$variant_class == "Insertion"
+
 stopifnot(
-  identical(
-    variant_annotation$rsID,
-    as.data.frame(variant_mappings_primary)$rsID
+  !any(
+    is.na(variant_annotation$overlap_start[interval_ready]) |
+      is.na(variant_annotation$overlap_end[interval_ready])
+  ),
+  !any(
+    is.na(variant_annotation$breakpoint_left[insertion_ready]) |
+      is.na(variant_annotation$breakpoint_right[insertion_ready])
+  ),
+  all(
+    variant_annotation$breakpoint_right[insertion_ready] ==
+      variant_annotation$breakpoint_left[insertion_ready] + 1
   )
 )
 
-message("Variant annotation validation passed.")
-
-write.csv(
+# Export primary annotation table
+write.table(
   variant_annotation,
-  file.path(processed_dir, "variant_overlap_input.csv"),
-  row.names = FALSE
+  file.path(processed_dir, "variant_overlap_input.tsv"),
+  sep = "\t",
+  quote = FALSE,
+  row.names = FALSE,
+  na = "NA"
 )
+
+message("Variant overlap input validation passed.")
 
