@@ -122,9 +122,13 @@ required_columns <- list(
   
   fdr_supported = c(
     "rsID", "gene", "gene_name",
-    "regulatory_overlap_class", "PPA",
-    "pval.meta", "pval_meta_BH_all_CAD",
-    "bhat.meta", "se.meta"
+    "regulatory_overlap_class",
+    "PPA",
+    "pval.meta",
+    "pval_meta_BH_primary",
+    "pval_meta_BH_full_CAD",
+    "bhat.meta",
+    "se.meta"
   )
 )
 
@@ -199,26 +203,53 @@ cat(
 )
 
 # ------------------------------------------------------------
-# 5. Reproduce full-CAD BH adjustment
+# 5. Reproduce and reconcile BH adjustments
 # ------------------------------------------------------------
+
+# Primary analysis: BH adjustment across nonmissing meta-analysis
+# p-values in the complete CAD-matched association set.
 
 eqtl_matches[
   ,
-  pval_meta_BH_all_CAD :=
+  pval_meta_BH_primary := NA_real_
+]
+
+eqtl_matches[
+  !is.na(pval.meta),
+  pval_meta_BH_primary :=
     p.adjust(pval.meta, method = "BH")
 ]
 
-# Compare reproduced adjusted values against the saved
+# Sensitivity analysis: retain the full CAD-matched association
+# count as the BH adjustment family size.
+
+eqtl_matches[
+  ,
+  pval_meta_BH_full_CAD :=
+    p.adjust(pval.meta, method = "BH", n = .N)
+]
+
+# Compare both reproduced adjustments against the saved
 # FDR-supported table.
 
 fdr_comparison <- merge(
   fdr_supported[
     ,
-    .(rsID, gene, saved_BH = pval_meta_BH_all_CAD)
+    .(
+      rsID,
+      gene,
+      saved_BH_primary = pval_meta_BH_primary,
+      saved_BH_full_CAD = pval_meta_BH_full_CAD
+    )
   ],
   eqtl_matches[
     ,
-    .(rsID, gene, reproduced_BH = pval_meta_BH_all_CAD)
+    .(
+      rsID,
+      gene,
+      reproduced_BH_primary = pval_meta_BH_primary,
+      reproduced_BH_full_CAD = pval_meta_BH_full_CAD
+    )
   ],
   by = c("rsID", "gene"),
   all = FALSE
@@ -231,48 +262,73 @@ if (nrow(fdr_comparison) != nrow(fdr_supported)) {
   )
 }
 
+# Calculate differences for both adjustment methods.
+
 fdr_comparison[
   ,
-  absolute_difference :=
-    abs(saved_BH - reproduced_BH)
+  absolute_difference_primary :=
+    abs(saved_BH_primary - reproduced_BH_primary)
 ]
 
-max_bh_difference <- max(
-  fdr_comparison$absolute_difference,
+fdr_comparison[
+  ,
+  absolute_difference_full_CAD :=
+    abs(saved_BH_full_CAD - reproduced_BH_full_CAD)
+]
+
+max_difference_primary <- max(
+  fdr_comparison$absolute_difference_primary,
+  na.rm = TRUE
+)
+
+max_difference_full_CAD <- max(
+  fdr_comparison$absolute_difference_full_CAD,
   na.rm = TRUE
 )
 
 cat("\n--- BH adjustment reconciliation ---\n")
+
 cat(
   "Matched FDR-supported associations:",
   nrow(fdr_comparison), "\n"
 )
 
 cat(
-  "Maximum absolute difference:",
-  format(max_bh_difference, scientific = TRUE), "\n"
+  "Maximum primary BH difference:",
+  format(max_difference_primary, scientific = TRUE), "\n"
 )
 
+cat(
+  "Maximum full-CAD BH difference:",
+  format(max_difference_full_CAD, scientific = TRUE), "\n"
+)
+
+# Verify that both saved calculations are reproduced.
+
 if (!isTRUE(all.equal(
-  fdr_comparison$saved_BH,
-  fdr_comparison$reproduced_BH,
+  fdr_comparison$saved_BH_primary,
+  fdr_comparison$reproduced_BH_primary,
   tolerance = 1e-8
 ))) {
-  stop(
-    "Reproduced BH values do not match the saved ",
-    "FDR-supported results."
-  )
+  stop("Reproduced primary BH values do not match saved results.")
 }
 
-cat("BH adjustment successfully reconciled.\n")
+if (!isTRUE(all.equal(
+  fdr_comparison$saved_BH_full_CAD,
+  fdr_comparison$reproduced_BH_full_CAD,
+  tolerance = 1e-8
+))) {
+  stop("Reproduced full-CAD BH values do not match saved results.")
+}
 
-
+cat("Both BH adjustments successfully reconciled.\n")
 
 # ------------------------------------------------------------
 # 6. Construct variant-level eQTL summaries
 # ------------------------------------------------------------
 
 # Identify regulatory candidates.
+
 regulatory_candidate_ids <- regulatory_summary[
   regulatory_overlap_class %chin% c(
     "ATAC-seq only",
@@ -283,6 +339,7 @@ regulatory_candidate_ids <- regulatory_summary[
 ]
 
 # Summarize all matched eQTL associations by variant.
+
 eqtl_variant_summary <- eqtl_matches[
   ,
   .(
@@ -290,7 +347,10 @@ eqtl_variant_summary <- eqtl_matches[
     n_eqtl_genes = uniqueN(gene),
     
     n_meta_p_available = sum(!is.na(pval.meta)),
-    n_meta_BH_available = sum(!is.na(pval_meta_BH_all_CAD)),
+    n_meta_BH_primary_available =
+      sum(!is.na(pval_meta_BH_primary)),
+    n_meta_BH_full_CAD_available =
+      sum(!is.na(pval_meta_BH_full_CAD)),
     
     best_meta_p = if (all(is.na(pval.meta))) {
       NA_real_
@@ -298,28 +358,49 @@ eqtl_variant_summary <- eqtl_matches[
       min(pval.meta, na.rm = TRUE)
     },
     
-    best_meta_BH = if (all(is.na(pval_meta_BH_all_CAD))) {
-      NA_real_
-    } else {
-      min(pval_meta_BH_all_CAD, na.rm = TRUE)
-    },
+    best_meta_BH_primary =
+      if (all(is.na(pval_meta_BH_primary))) {
+        NA_real_
+      } else {
+        min(pval_meta_BH_primary, na.rm = TRUE)
+      },
+    
+    best_meta_BH_full_CAD =
+      if (all(is.na(pval_meta_BH_full_CAD))) {
+        NA_real_
+      } else {
+        min(pval_meta_BH_full_CAD, na.rm = TRUE)
+      },
     
     # FDR-supported pairs across the complete CAD-matched set.
-    n_fdr_supported_pairs_all_cad = sum(
-      !is.na(pval_meta_BH_all_CAD) &
-        pval_meta_BH_all_CAD < 0.05
+    
+    n_fdr_supported_pairs_primary = sum(
+      !is.na(pval_meta_BH_primary) &
+        pval_meta_BH_primary < 0.05
+    ),
+    
+    n_fdr_supported_pairs_full_CAD = sum(
+      !is.na(pval_meta_BH_full_CAD) &
+        pval_meta_BH_full_CAD < 0.05
     )
   ),
   by = rsID
 ]
 
 # Calculate FDR-supported pairs restricted to regulatory candidates.
+
 eqtl_candidate_fdr_summary <- eqtl_matches[
-  rsID %chin% regulatory_candidate_ids &
-    !is.na(pval_meta_BH_all_CAD) &
-    pval_meta_BH_all_CAD < 0.05,
+  rsID %chin% regulatory_candidate_ids,
   .(
-    n_fdr_supported_pairs = .N
+    n_regulatory_fdr_supported_pairs_primary = sum(
+      !is.na(pval_meta_BH_primary) &
+        pval_meta_BH_primary < 0.05
+    ),
+    
+    n_regulatory_fdr_supported_pairs_full_CAD = sum(
+      !is.na(pval_meta_BH_full_CAD) &
+        pval_meta_BH_full_CAD < 0.05
+    )
   ),
   by = rsID
 ]
@@ -330,6 +411,8 @@ eqtl_candidate_fdr_summary <- eqtl_matches[
 
 variant_evidence <- copy(regulatory_summary)
 
+# Add all-CAD eQTL summaries.
+
 variant_evidence <- merge(
   variant_evidence,
   eqtl_variant_summary,
@@ -337,6 +420,8 @@ variant_evidence <- merge(
   all.x = TRUE,
   sort = FALSE
 )
+
+# Add regulatory-candidate-specific FDR summaries.
 
 variant_evidence <- merge(
   variant_evidence,
@@ -347,13 +432,19 @@ variant_evidence <- merge(
 )
 
 # Replace missing association counts with zero.
+# Missing best p-values remain NA because no association
+# was available from which to calculate them.
+
 count_columns <- c(
   "n_eqtl_associations",
   "n_eqtl_genes",
   "n_meta_p_available",
-  "n_meta_BH_available",
-  "n_fdr_supported_pairs_all_cad",
-  "n_fdr_supported_pairs"
+  "n_meta_BH_primary_available",
+  "n_meta_BH_full_CAD_available",
+  "n_fdr_supported_pairs_primary",
+  "n_fdr_supported_pairs_full_CAD",
+  "n_regulatory_fdr_supported_pairs_primary",
+  "n_regulatory_fdr_supported_pairs_full_CAD"
 )
 
 for (column in count_columns) {
@@ -365,7 +456,8 @@ for (column in count_columns) {
   )
 }
 
-# Explicit coverage indicators.
+# Explicit eQTL coverage indicators.
+
 variant_evidence[
   ,
   has_eqtl_association := n_eqtl_associations > 0
@@ -373,8 +465,16 @@ variant_evidence[
 
 variant_evidence[
   ,
-  has_fdr_supported_eqtl := n_fdr_supported_pairs > 0
+  has_fdr_supported_eqtl_primary :=
+    n_regulatory_fdr_supported_pairs_primary > 0
 ]
+
+variant_evidence[
+  ,
+  has_fdr_supported_eqtl_full_CAD :=
+    n_regulatory_fdr_supported_pairs_full_CAD > 0
+]
+
 
 # ------------------------------------------------------------
 # 8. Validate variant-level integration
@@ -404,26 +504,56 @@ cat(
   sum(!variant_evidence$has_eqtl_association), "\n"
 )
 
+cat("\n--- FDR-supported eQTL evidence ---\n")
+
 cat(
-  "Variants with FDR-supported associations across all CAD:",
-  sum(variant_evidence$n_fdr_supported_pairs_all_cad > 0),
+  "Variants with primary FDR support across all CAD:",
+  sum(variant_evidence$n_fdr_supported_pairs_primary > 0),
   "\n"
 )
 
 cat(
-  "Regulatory candidates with FDR-supported associations:",
-  sum(variant_evidence$has_fdr_supported_eqtl), "\n"
+  "Variants with full-CAD sensitivity FDR support:",
+  sum(variant_evidence$n_fdr_supported_pairs_full_CAD > 0),
+  "\n"
 )
 
 cat(
-  "FDR-supported pairs across all CAD:",
-  sum(variant_evidence$n_fdr_supported_pairs_all_cad), "\n"
+  "Regulatory candidates with primary FDR support:",
+  sum(variant_evidence$has_fdr_supported_eqtl_primary),
+  "\n"
 )
 
 cat(
-  "FDR-supported pairs among regulatory candidates:",
-  sum(variant_evidence$n_fdr_supported_pairs), "\n"
+  "Regulatory candidates with full-CAD sensitivity FDR support:",
+  sum(variant_evidence$has_fdr_supported_eqtl_full_CAD),
+  "\n"
 )
+
+cat(
+  "Primary FDR-supported pairs across all CAD:",
+  sum(variant_evidence$n_fdr_supported_pairs_primary),
+  "\n"
+)
+
+cat(
+  "Full-CAD sensitivity FDR-supported pairs across all CAD:",
+  sum(variant_evidence$n_fdr_supported_pairs_full_CAD),
+  "\n"
+)
+
+cat(
+  "Primary FDR-supported pairs among regulatory candidates:",
+  sum(variant_evidence$n_regulatory_fdr_supported_pairs_primary),
+  "\n"
+)
+
+cat(
+  "Full-CAD sensitivity FDR-supported pairs among regulatory candidates:",
+  sum(variant_evidence$n_regulatory_fdr_supported_pairs_full_CAD),
+  "\n"
+)
+
 
 # ------------------------------------------------------------
 # 9. Validation checks
@@ -432,18 +562,27 @@ cat(
 stopifnot(
   nrow(variant_evidence) == 1514L,
   uniqueN(variant_evidence$rsID) == 1514L,
+  
   sum(variant_evidence$n_eqtl_associations) ==
     nrow(eqtl_matches),
-  sum(variant_evidence$n_fdr_supported_pairs_all_cad) == 425L,
-  sum(variant_evidence$n_fdr_supported_pairs) ==
-    nrow(fdr_supported),
-  sum(variant_evidence$has_fdr_supported_eqtl) ==
-    uniqueN(fdr_supported$rsID)
+  
+  # All CAD-matched associations
+  sum(variant_evidence$n_fdr_supported_pairs_primary) == 425L,
+  sum(variant_evidence$n_fdr_supported_pairs_full_CAD) == 423L,
+  
+  # Regulatory-candidate associations
+  sum(variant_evidence$n_regulatory_fdr_supported_pairs_primary) ==
+    46L,
+  
+  sum(variant_evidence$n_regulatory_fdr_supported_pairs_full_CAD) ==
+    45L,
+  
+  # Unique regulatory-candidate variants
+  sum(variant_evidence$has_fdr_supported_eqtl_primary) == 39L,
+  sum(variant_evidence$has_fdr_supported_eqtl_full_CAD) == 38L
 )
 
 cat("\nVariant-level integration checks passed.\n")
-
-
 
 # ------------------------------------------------------------
 # 10. Construct variant-gene evidence table
@@ -483,11 +622,19 @@ if (anyNA(variant_gene_evidence$regulatory_overlap_class)) {
   stop("Some variant-gene pairs lack regulatory annotations.")
 }
 
-# Add explicit FDR-support indicator.
+# Add explicit FDR-support indicators.
 variant_gene_evidence[
   ,
-  fdr_supported := !is.na(pval_meta_BH_all_CAD) &
-    pval_meta_BH_all_CAD < 0.05
+  fdr_supported_primary :=
+    !is.na(pval_meta_BH_primary) &
+    pval_meta_BH_primary < 0.05
+]
+
+variant_gene_evidence[
+  ,
+  fdr_supported_full_CAD :=
+    !is.na(pval_meta_BH_full_CAD) &
+    pval_meta_BH_full_CAD < 0.05
 ]
 
 # ------------------------------------------------------------
@@ -512,14 +659,33 @@ cat(
 )
 
 cat(
-  "FDR-supported pairs:",
-  sum(variant_gene_evidence$fdr_supported), "\n"
+  "Primary FDR-supported pairs:",
+  sum(variant_gene_evidence$fdr_supported_primary),
+  "\n"
 )
 
 cat(
-  "Variants with FDR-supported pairs:",
+  "Variants with primary FDR-supported pairs:",
   uniqueN(
-    variant_gene_evidence[fdr_supported == TRUE, rsID]
+    variant_gene_evidence[
+      fdr_supported_primary == TRUE, rsID
+    ]
+  ),
+  "\n"
+)
+
+cat(
+  "Full-CAD sensitivity FDR-supported pairs:",
+  sum(variant_gene_evidence$fdr_supported_full_CAD),
+  "\n"
+)
+
+cat(
+  "Variants with full-CAD sensitivity FDR-supported pairs:",
+  uniqueN(
+    variant_gene_evidence[
+      fdr_supported_full_CAD == TRUE, rsID
+    ]
   ),
   "\n"
 )
@@ -532,10 +698,14 @@ variant_gene_class_summary <- variant_gene_evidence[
     n_associations = .N,
     n_variants = uniqueN(rsID),
     n_genes = uniqueN(gene),
-    n_fdr_supported_pairs = sum(fdr_supported),
-    n_fdr_supported_variants = uniqueN(
-      rsID[fdr_supported == TRUE]
-    )
+    n_fdr_supported_pairs_primary =
+      sum(fdr_supported_primary),
+    n_fdr_supported_variants_primary =
+      uniqueN(rsID[fdr_supported_primary == TRUE]),
+    n_fdr_supported_pairs_full_CAD =
+      sum(fdr_supported_full_CAD),
+    n_fdr_supported_variants_full_CAD =
+      uniqueN(rsID[fdr_supported_full_CAD == TRUE])
   ),
   by = regulatory_overlap_class
 ][order(regulatory_overlap_class)]
@@ -551,11 +721,20 @@ stopifnot(
   uniqueN(variant_gene_evidence$rsID) == 152L,
   uniqueN(variant_gene_evidence$gene) == 983L,
   !anyDuplicated(variant_gene_evidence[, .(rsID, gene)]),
-  sum(variant_gene_evidence$fdr_supported) == 46L,
+  sum(variant_gene_evidence$fdr_supported_primary) == 46L,
   uniqueN(
-    variant_gene_evidence[fdr_supported == TRUE, rsID]
-  ) == 39L
+    variant_gene_evidence[
+      fdr_supported_primary == TRUE, rsID
+    ]
+  ) == 39L,
+  sum(variant_gene_evidence$fdr_supported_full_CAD) == 45L,
+  uniqueN(
+    variant_gene_evidence[
+      fdr_supported_full_CAD == TRUE, rsID
+    ]
+  ) == 38L
 )
+
 
 cat("\nVariant-gene evidence checks passed.\n")
 
@@ -589,6 +768,9 @@ high_priority_regional_candidates <- variant_evidence[
       "H3K27ac only"
     )
 ]
+
+
+high_priority_ids <- unique(high_priority_regional_candidates$rsID)
 
 cat("\n--- High-priority regional candidate set ---\n")
 
@@ -628,9 +810,14 @@ regional_candidate_summary <- high_priority_regional_candidates[
     n_eqtl_genes = n_eqtl_genes,
     
     best_meta_p = best_meta_p,
-    best_meta_BH = best_meta_BH,
+    best_meta_BH_primary = best_meta_BH_primary,
+    best_meta_BH_full_CAD = best_meta_BH_full_CAD,
     
-    n_fdr_supported_pairs = n_fdr_supported_pairs
+    n_fdr_supported_pairs_primary =
+      n_fdr_supported_pairs_primary,
+    
+    n_fdr_supported_pairs_full_CAD =
+      n_fdr_supported_pairs_full_CAD
   ),
   by = .(rsID, FGWAS_region)
 ]
@@ -641,12 +828,10 @@ regional_candidate_summary <- high_priority_regional_candidates[
 
 regional_supported_genes <- variant_gene_evidence[
   rsID %chin% high_priority_regional_candidates$rsID &
-    fdr_supported == TRUE,
+    fdr_supported_primary == TRUE,
   .(
-    fdr_supported_genes = paste(
-      sort(unique(gene_name)),
-      collapse = "; "
-    )
+    fdr_supported_genes_primary =
+      paste(sort(unique(gene_name)), collapse = "; ")
   ),
   by = rsID
 ]
@@ -674,54 +859,48 @@ regional_candidate_comparison <- copy(
   ]
 )
 
-# Assign candidates to comparison groups before summarizing.
-
 regional_candidate_comparison[
   ,
   candidate_group := fifelse(
     rsID %chin% high_priority_ids,
-    "Priority regions",
+    "High-priority regional candidates",
     "Other regulatory candidates"
   )
 ]
-
-# Summarize each group.
 
 regional_candidate_comparison <- regional_candidate_comparison[
   ,
   .(
     n_variants = .N,
-    
     median_PPA = median(PPA, na.rm = TRUE),
     mean_PPA = mean(PPA, na.rm = TRUE),
-    
     n_with_eqtl = sum(has_eqtl_association),
-    n_with_fdr_eqtl = sum(has_fdr_supported_eqtl),
-    
-    median_eqtl_associations = median(
-      n_eqtl_associations,
-      na.rm = TRUE
-    )
+    n_with_fdr_eqtl_primary =
+      sum(has_fdr_supported_eqtl_primary),
+    n_with_fdr_eqtl_full_CAD =
+      sum(has_fdr_supported_eqtl_full_CAD),
+    median_eqtl_associations =
+      median(n_eqtl_associations, na.rm = TRUE)
   ),
   by = candidate_group
 ]
 
-# Calculate proportions.
-
 regional_candidate_comparison[
   ,
-  proportion_with_eqtl :=
-    n_with_eqtl / n_variants
+  proportion_with_eqtl := n_with_eqtl / n_variants
 ]
 
 regional_candidate_comparison[
   ,
-  proportion_with_fdr_eqtl :=
-    n_with_fdr_eqtl / n_variants
+  proportion_with_fdr_eqtl_primary :=
+    n_with_fdr_eqtl_primary / n_variants
 ]
 
-cat("\n--- Regional candidate comparison ---\n")
-print(regional_candidate_comparison)
+regional_candidate_comparison[
+  ,
+  proportion_with_fdr_eqtl_full_CAD :=
+    n_with_fdr_eqtl_full_CAD / n_variants
+]
 
 
 # ------------------------------------------------------------
@@ -732,6 +911,7 @@ stopifnot(
   length(priority_regions) == 11L,
   nrow(high_priority_regional_candidates) == 18L,
   uniqueN(high_priority_regional_candidates$rsID) == 18L,
+  length(high_priority_ids) == 18L,
   sum(high_priority_regional_candidates$PPA >= 0.50) == 11L,
   nrow(regional_candidate_summary) == 18L
 )
@@ -756,9 +936,11 @@ regional_candidate_summary[
     n_eqtl_associations,
     n_eqtl_genes,
     best_meta_p,
-    best_meta_BH,
-    n_fdr_supported_pairs,
-    fdr_supported_genes
+    best_meta_BH_primary,
+    best_meta_BH_full_CAD,
+    n_fdr_supported_pairs_primary,
+    n_fdr_supported_pairs_full_CAD,
+    fdr_supported_genes_primary
   )
 ] |> print()
 
@@ -768,7 +950,7 @@ regional_candidate_summary[
 
 regional_supported_variant_genes <- variant_gene_evidence[
   rsID %chin% high_priority_ids &
-    fdr_supported == TRUE,
+    fdr_supported_primary == TRUE,
   .(
     rsID,
     FGWAS_region,
@@ -777,26 +959,15 @@ regional_supported_variant_genes <- variant_gene_evidence[
     gene,
     gene_name,
     pval.meta,
-    pval_meta_BH_all_CAD,
+    pval_meta_BH_primary,
+    pval_meta_BH_full_CAD,
+    fdr_supported_full_CAD,
     bhat.meta,
     se.meta
   )
-][
-  order(pval_meta_BH_all_CAD, -PPA)
-]
+][order(pval_meta_BH_primary, -PPA)]
 
-cat("\n--- FDR-supported variant-gene relationships ---\n")
 print(regional_supported_variant_genes)
-
-cat(
-  "\nUnique supported variants:",
-  uniqueN(regional_supported_variant_genes$rsID)
-)
-
-cat(
-  "\nUnique supported genes:",
-  uniqueN(regional_supported_variant_genes$gene)
-)
 
 # ------------------------------------------------------------
 # 20. Inspect strongest nominal eQTL associations
@@ -805,7 +976,8 @@ cat(
 regional_nominal_eqtls <- variant_gene_evidence[
   rsID %chin% high_priority_ids &
     !is.na(pval.meta) &
-    fdr_supported == FALSE,
+    pval.meta < 0.05 &
+    fdr_supported_primary == FALSE,
   .(
     rsID,
     FGWAS_region,
@@ -814,16 +986,15 @@ regional_nominal_eqtls <- variant_gene_evidence[
     gene,
     gene_name,
     pval.meta,
-    pval_meta_BH_all_CAD,
+    pval_meta_BH_primary,
+    pval_meta_BH_full_CAD,
+    fdr_supported_full_CAD,
     bhat.meta,
     se.meta
   )
-][
-  order(pval.meta)
-]
+][order(pval.meta)]
 
-cat("\n--- Strongest nominal eQTL associations without FDR support ---\n")
-print(head(regional_nominal_eqtls, 20))
+print(regional_nominal_eqtls)
 
 
 # ------------------------------------------------------------
@@ -845,6 +1016,8 @@ print(
       gene,
       gene_name,
       pval.meta,
+      pval_meta_BH_primary,
+      pval_meta_BH_full_CAD,
       bhat.meta,
       se.meta,
       pval.trc,
@@ -863,6 +1036,8 @@ print(
       gene,
       gene_name,
       pval.meta,
+      pval_meta_BH_primary,
+      pval_meta_BH_full_CAD,
       bhat.meta,
       se.meta,
       pval.trc,
@@ -1023,8 +1198,6 @@ print(
 )
 
 # Inspect all available records for the two genes
-cat("\n--- Target gene associations in region 1064 ---\n")
-
 cat("\n--- Target gene associations in region 1064 ---\n")
 
 print(

@@ -1253,145 +1253,89 @@ method_pvalue_summary <- cad_eqtl_matches[
 
 print(method_pvalue_summary)
 
-# --------------------------------------------------
-# Multiple-testing correction
-# --------------------------------------------------
 
+# ------------------------------------------------------------
+# Multiple-testing correction
+# ------------------------------------------------------------
+
+# Primary analysis:
+# Adjust across all associations with an available meta-analysis P-value.
 cad_eqtl_matches[
   ,
-  p_adj_BH := p.adjust(pval.meta, method = "BH")
+  pval_BH_nonmissing := NA_real_
 ]
 
-# Summarize adjusted p-values
-summary(cad_eqtl_matches$p_adj_BH)
-
-# Count associations meeting selected FDR thresholds
-fdr_thresholds <- c(0.05, 0.10, 0.20)
-
-fdr_summary <- data.table(
-  FDR_threshold = fdr_thresholds,
-  n_associations = vapply(
-    fdr_thresholds,
-    function(x) {
-      sum(cad_eqtl_matches$p_adj_BH < x, na.rm = TRUE)
-    },
-    integer(1)
-  )
-)
-
-fdr_summary[
-  ,
-  pct_associations := 100 * n_associations /
-    sum(!is.na(cad_eqtl_matches$p_adj_BH))
-]
-
-print(fdr_summary)
-
-# --------------------------------------------------
-# FDR-significant associations by selected method
-# --------------------------------------------------
-
-method_fdr_summary <- cad_eqtl_matches[
-  !is.na(p_adj_BH),
-  .(
-    n_associations = .N,
-    n_FDR_05 = sum(p_adj_BH < 0.05),
-    pct_FDR_05 = 100 * mean(p_adj_BH < 0.05),
-    n_FDR_10 = sum(p_adj_BH < 0.10),
-    pct_FDR_10 = 100 * mean(p_adj_BH < 0.10)
-  ),
-  by = method.meta
-][order(-n_associations)]
-
-print(method_fdr_summary)
-
-# --------------------------------------------------
-# Compare BH correction approaches
-# --------------------------------------------------
-
-valid_pvalues <- cad_eqtl_matches[
+cad_eqtl_matches[
   !is.na(pval.meta),
-  pval.meta
+  pval_BH_nonmissing := p.adjust(
+    pval.meta,
+    method = "BH"
+  )
 ]
 
-# Approach 1: Adjust across all 19,331 extracted records
-# This reproduces the original calculation
-p_adj_BH_all <- p.adjust(
-  cad_eqtl_matches$pval.meta,
-  method = "BH"
-)
+# Sensitivity analysis:
+# Retain the full CAD-matched association family, including records
+# without an available meta-analysis P-value.
+cad_eqtl_matches[
+  ,
+  pval_BH_full_CAD := p.adjust(
+    pval.meta,
+    method = "BH",
+    n = .N
+  )
+]
 
-# Approach 2: Adjust across the 18,417 valid p-values
-p_adj_BH_valid <- p.adjust(
-  valid_pvalues,
-  method = "BH"
-)
+# Verify adjustment family sizes.
+n_valid_pvalues <- sum(!is.na(cad_eqtl_matches$pval.meta))
+n_all_records <- nrow(cad_eqtl_matches)
 
-# Compare numbers of significant associations
+cat("\nBH adjustment family sizes:\n")
+cat("Available meta-analysis P-values:", n_valid_pvalues, "\n")
+cat("All CAD-matched association records:", n_all_records, "\n")
+
+# Compare significant association counts.
 bh_comparison <- data.table(
   threshold = c(0.05, 0.10, 0.20),
-  n_all_records = vapply(
+  n_nonmissing = vapply(
     c(0.05, 0.10, 0.20),
-    function(x) sum(p_adj_BH_all < x, na.rm = TRUE),
+    function(x) {
+      sum(cad_eqtl_matches$pval_BH_nonmissing < x, na.rm = TRUE)
+    },
     integer(1)
   ),
-  n_valid_only = vapply(
+  n_full_CAD = vapply(
     c(0.05, 0.10, 0.20),
-    function(x) sum(p_adj_BH_valid < x),
+    function(x) {
+      sum(cad_eqtl_matches$pval_BH_full_CAD < x, na.rm = TRUE)
+    },
     integer(1)
   )
 )
 
 print(bh_comparison)
 
-# Recalculate BH-adjusted p-values using valid associations only
-
-cad_eqtl_matches[
-  ,
-  p_adj_BH := NA_real_
-]
-
-cad_eqtl_matches[
-  !is.na(pval.meta),
-  p_adj_BH := p.adjust(pval.meta, method = "BH")
-]
-
-# Extract FDR-significant associations
+# Primary FDR-significant associations.
 cad_eqtl_significant <- cad_eqtl_matches[
-  !is.na(p_adj_BH) & p_adj_BH < 0.05
+  !is.na(pval_BH_nonmissing) &
+    pval_BH_nonmissing < 0.05
 ]
 
-# Overall counts
-cat("Significant associations:", nrow(cad_eqtl_significant), "\n")
-cat("Unique CAD variants:", uniqueN(cad_eqtl_significant$rsID), "\n")
-cat("Unique genes:", uniqueN(cad_eqtl_significant$gene), "\n")
+# Overall counts.
+cat(
+  "\nPrimary FDR-supported associations:",
+  nrow(cad_eqtl_significant), "\n"
+)
 
-# Significant associations per CAD variant
-significant_variant_counts <- cad_eqtl_significant[
-  ,
-  .(
-    n_significant_genes = uniqueN(gene)
-  ),
-  by = rsID
-]
+cat(
+  "Unique CAD variants:",
+  uniqueN(cad_eqtl_significant$rsID), "\n"
+)
 
-summary(significant_variant_counts$n_significant_genes)
+cat(
+  "Unique genes:",
+  uniqueN(cad_eqtl_significant$gene), "\n"
+)
 
-# Significant associations per gene
-significant_gene_counts <- cad_eqtl_significant[
-  ,
-  .(
-    n_significant_variants = uniqueN(rsID)
-  ),
-  by = .(gene, gene_name)
-]
-
-summary(significant_gene_counts$n_significant_variants)
-
-# Genes associated with the greatest number of CAD variants
-significant_gene_counts[
-  order(-n_significant_variants)
-][1:20]
 
 # --------------------------------------------------
 # Significant associations by gene and CAD region
@@ -1485,7 +1429,7 @@ cad_eqtl_matches[
     rsID,
     gene_name,
     pval.meta,
-    p_adj_BH,
+    pval_BH_nonmissing,
     method.meta
   )
 ][order(pval.meta)]

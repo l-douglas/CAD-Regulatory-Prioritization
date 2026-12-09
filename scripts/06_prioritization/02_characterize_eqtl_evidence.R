@@ -230,6 +230,12 @@ cat(
 
 cat("\n--- Duplicate variant-gene pairs ---\n")
 
+variant_gene_counts <- eqtl_regulatory[
+  ,
+  .(n_records = .N),
+  by = .(rsID, gene)
+]
+
 duplicate_variant_gene_pairs <- variant_gene_counts[
   n_records > 1
 ]
@@ -329,28 +335,46 @@ print(meta_pval_counts)
 # 16. Multiple-testing adjustment
 # ============================================================
 
-# Primary analysis: regulatory-overlap candidates
-
-eqtl_regulatory[
-  ,
-  pval_meta_BH := p.adjust(pval.meta, method = "BH")
-]
-
-# Sensitivity analysis: all CAD-matched eQTL associations
+# Primary analysis: all CAD-matched associations with
+# nonmissing meta-analysis p-values
 
 eqtl_matches[
   ,
-  pval_meta_BH_all_CAD := p.adjust(pval.meta, method = "BH")
+  pval_meta_BH_primary := NA_real_
 ]
 
-# Transfer the broader adjustment to the regulatory subset
-# using the unique variant-gene relationship.
+eqtl_matches[
+  !is.na(pval.meta),
+  pval_meta_BH_primary := p.adjust(
+    pval.meta,
+    method = "BH"
+  )
+]
+
+# Sensitivity analysis: full CAD-matched association family
+# (19,331 records, including records with missing p-values)
+
+eqtl_matches[
+  ,
+  pval_meta_BH_full_CAD := p.adjust(
+    pval.meta,
+    method = "BH",
+    n = nrow(eqtl_matches)
+  )
+]
+
+# Transfer both adjustments to the regulatory subset
 
 eqtl_regulatory <- merge(
   eqtl_regulatory,
   eqtl_matches[
     ,
-    .(rsID, gene, pval_meta_BH_all_CAD)
+    .(
+      rsID,
+      gene,
+      pval_meta_BH_primary,
+      pval_meta_BH_full_CAD
+    )
   ],
   by = c("rsID", "gene"),
   all.x = TRUE,
@@ -361,30 +385,30 @@ eqtl_regulatory <- merge(
 
 fdr_summary <- data.table(
   adjustment_scope = c(
-    "Regulatory candidates",
-    "All CAD-matched variants"
+    "All CAD-matched associations: nonmissing p-values",
+    "All CAD-matched associations: full family"
   ),
   n_fdr_005 = c(
-    sum(eqtl_regulatory$pval_meta_BH < 0.05, na.rm = TRUE),
-    sum(eqtl_regulatory$pval_meta_BH_all_CAD < 0.05, na.rm = TRUE)
+    sum(eqtl_regulatory$pval_meta_BH_primary < 0.05, na.rm = TRUE),
+    sum(eqtl_regulatory$pval_meta_BH_full_CAD < 0.05, na.rm = TRUE)
   ),
   n_variants_fdr_005 = c(
     uniqueN(eqtl_regulatory[
-      pval_meta_BH < 0.05,
+      pval_meta_BH_primary < 0.05,
       rsID
     ]),
     uniqueN(eqtl_regulatory[
-      pval_meta_BH_all_CAD < 0.05,
+      pval_meta_BH_full_CAD < 0.05,
       rsID
     ])
   ),
   n_genes_fdr_005 = c(
     uniqueN(eqtl_regulatory[
-      pval_meta_BH < 0.05,
+      pval_meta_BH_primary < 0.05,
       gene
     ]),
     uniqueN(eqtl_regulatory[
-      pval_meta_BH_all_CAD < 0.05,
+      pval_meta_BH_full_CAD < 0.05,
       gene
     ])
   )
@@ -402,14 +426,14 @@ fdr_class_summary <- eqtl_regulatory[
   ,
   .(
     n_associations = sum(
-      pval_meta_BH_all_CAD < 0.05,
+      pval_meta_BH_primary < 0.05,
       na.rm = TRUE
     ),
     n_variants = uniqueN(
-      rsID[pval_meta_BH_all_CAD < 0.05]
+      rsID[pval_meta_BH_primary < 0.05]
     ),
     n_genes = uniqueN(
-      gene[pval_meta_BH_all_CAD < 0.05]
+      gene[pval_meta_BH_primary < 0.05]
     )
   ),
   by = regulatory_overlap_class
@@ -423,20 +447,25 @@ print(fdr_class_summary)
 # ============================================================
 
 fdr_supported_pairs <- eqtl_regulatory[
-  !is.na(pval_meta_BH_all_CAD) &
-    pval_meta_BH_all_CAD < 0.05
+  !is.na(pval_meta_BH_primary) &
+    pval_meta_BH_primary < 0.05
 ][
-  order(pval_meta_BH_all_CAD),
+  order(pval_meta_BH_primary),
   .(
     rsID,
+    FGWAS_region,
+    PPA,
     gene,
     gene_name,
-    regulatory_overlap_class,
-    PPA,
     pval.meta,
-    pval_meta_BH_all_CAD,
+    pval_meta_BH_primary,
+    pval_meta_BH_full_CAD,
     bhat.meta,
-    se.meta
+    se.meta,
+    method.meta,
+    pval.trc,
+    pval.asc,
+    regulatory_overlap_class
   )
 ]
 
@@ -494,4 +523,23 @@ print(
     by = rsID
   ][n_classes > 1]
 )
+
+cat("\n--- FDR-supported pair validation ---\n")
+
+cat("Primary FDR-supported pairs:",
+    nrow(fdr_supported_pairs), "\n")
+
+cat("Unique variant-gene pairs:",
+    uniqueN(fdr_supported_pairs, by = c("rsID", "gene")), "\n")
+
+cat("Full-family sensitivity-supported pairs:",
+    sum(fdr_supported_pairs$pval_meta_BH_full_CAD < 0.05,
+        na.rm = TRUE), "\n")
+
+cat("Pairs failing full-family sensitivity:",
+    fdr_supported_pairs[
+      pval_meta_BH_full_CAD >= 0.05,
+      .(rsID, gene_name, pval_meta_BH_primary,
+        pval_meta_BH_full_CAD)
+    ] |> nrow(), "\n")
 
