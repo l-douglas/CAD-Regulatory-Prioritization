@@ -260,16 +260,262 @@ cat("Unique variant-gene pairs:",
 cat("\nFull CAD-matched association family:\n")
 cat("Records:", nrow(eqtl), "\n")
 cat("Nonmissing meta P-values:", sum(!is.na(eqtl$pval.meta)), "\n")
-cat("FDR-supported associations:",
-    sum(eqtl$pval_meta_BH_all_CAD < 0.05, na.rm = TRUE), "\n")
+
+cat("Primary FDR-supported associations:",
+    sum(eqtl$pval_meta_BH_primary < 0.05, na.rm = TRUE), "\n")
+
+cat("Full-CAD sensitivity FDR-supported associations:",
+    sum(eqtl$pval_meta_BH_full_CAD < 0.05, na.rm = TRUE), "\n")
 
 cat("\nRegulatory-candidate subset:\n")
 cat("Records:", nrow(eqtl_regulatory), "\n")
-cat("FDR-supported associations:",
-    sum(eqtl_regulatory$pval_meta_BH_all_CAD < 0.05, na.rm = TRUE), "\n")
-cat("Variants with FDR-supported associations:",
+
+cat("Primary FDR-supported associations:",
+    sum(eqtl_regulatory$pval_meta_BH_primary < 0.05, na.rm = TRUE), "\n")
+
+cat("Full-CAD sensitivity FDR-supported associations:",
+    sum(eqtl_regulatory$pval_meta_BH_full_CAD < 0.05, na.rm = TRUE), "\n")
+cat("Variants with primary FDR-supported associations:",
     uniqueN(eqtl_regulatory[
-      pval_meta_BH_all_CAD < 0.05,
+      pval_meta_BH_primary < 0.05,
       rsID
-    ]), "\n")0
+    ]), "\n")
+
+cat("Variants with full-family sensitivity FDR support:",
+    uniqueN(eqtl_regulatory[
+      pval_meta_BH_full_CAD < 0.05,
+      rsID
+    ]), "\n")
+
+# 8. Validate and export integrated variant-level evidence --------------------
+
+cat("\nVariant-level evidence validation:\n")
+
+# Confirm that all CAD credible-set variants are retained.
+stopifnot(
+  nrow(integrated_variant) == 1514L,
+  uniqueN(integrated_variant$rsID) == 1514L,
+  !anyNA(integrated_variant$rsID)
+)
+
+# Confirm eQTL coverage.
+stopifnot(
+  sum(integrated_variant$eqtl_variant_present) == 1346L,
+  sum(!integrated_variant$eqtl_variant_present) == 168L,
+  !anyNA(integrated_variant$eqtl_variant_present)
+)
+
+# Confirm that eQTL summary fields are populated for every variant.
+stopifnot(
+  !anyNA(integrated_variant$n_eqtl_genes),
+  !anyNA(integrated_variant$n_eqtl_fdr_supported_primary),
+  !anyNA(integrated_variant$n_eqtl_fdr_supported_full_CAD)
+)
+
+# Confirm that the FDR-supported association totals agree with
+# the full CAD-matched eQTL association family.
+stopifnot(
+  sum(integrated_variant$n_eqtl_fdr_supported_primary) == 425L,
+  sum(integrated_variant$n_eqtl_fdr_supported_full_CAD) == 423L
+)
+
+# Confirm regulatory-candidate counts and their FDR-supported associations.
+integrated_variant_candidates <- integrated_variant[
+  regulatory_overlap_class %chin% candidate_classes
+]
+
+stopifnot(
+  nrow(integrated_variant_candidates) == 172L,
+  sum(integrated_variant_candidates$n_eqtl_fdr_supported_primary) == 46L,
+  sum(integrated_variant_candidates$n_eqtl_fdr_supported_full_CAD) == 45L
+)
+
+# Report the evidence coverage in the integrated table.
+cat("Total CAD variants:", nrow(integrated_variant), "\n")
+cat("Variants with eQTL records:",
+    sum(integrated_variant$eqtl_variant_present), "\n")
+cat("Variants without eQTL records:",
+    sum(!integrated_variant$eqtl_variant_present), "\n")
+cat("Regulatory candidates:", nrow(integrated_variant_candidates), "\n")
+
+cat("Primary FDR-supported associations:",
+    sum(integrated_variant$n_eqtl_fdr_supported_primary), "\n")
+cat("Full-CAD sensitivity-supported associations:",
+    sum(integrated_variant$n_eqtl_fdr_supported_full_CAD), "\n")
+
+cat("\nRegulatory overlap classes:\n")
+print(table(integrated_variant$regulatory_overlap_class, useNA = "ifany"))
+
+cat("\nPASS: Integrated variant-level evidence validation completed.\n")
+
+# Export the complete variant-level evidence table.
+variant_evidence_output <- file.path(
+  results_table_dir,
+  "integrated_variant_evidence.tsv"
+)
+
+fwrite(
+  integrated_variant,
+  variant_evidence_output,
+  sep = "\t",
+  quote = FALSE,
+  na = "NA"
+)
+
+cat("\nExported variant-level evidence table:\n")
+cat(variant_evidence_output, "\n")
+cat("Dimensions:", nrow(integrated_variant), "rows x",
+    ncol(integrated_variant), "columns\n")
+
+# 9. Build integrated variant-gene evidence table ------------------------------
+
+# Confirm that the fine-mapping fields agree between the
+# eQTL association records and the variant-level evidence table.
+
+variant_match_index <- match(
+  eqtl_regulatory$rsID,
+  integrated_variant$rsID
+)
+
+stopifnot(
+  !anyNA(variant_match_index),
+  isTRUE(all.equal(
+    eqtl_regulatory$PPA,
+    integrated_variant$PPA[variant_match_index],
+    check.attributes = FALSE
+  )),
+  isTRUE(all.equal(
+    eqtl_regulatory$FGWAS_region,
+    integrated_variant$FGWAS_region[variant_match_index],
+    check.attributes = FALSE
+  ))
+)
+
+cat("\nPASS: Fine-mapping fields agree between input tables.\n")
+
+# Prepare variant-level context.
+# PPA and FGWAS_region are excluded because they are already
+# present in the eQTL association records.
+
+variant_context_columns <- setdiff(
+  names(integrated_variant),
+  c("PPA", "FGWAS_region")
+)
+
+variant_context <- integrated_variant[
+  ,
+  ..variant_context_columns
+]
+
+# Join variant-level evidence to the regulatory-candidate
+# variant-gene association records.
+
+integrated_variant_gene <- merge(
+  eqtl_regulatory,
+  variant_context,
+  by = "rsID",
+  all.x = TRUE,
+  sort = FALSE
+)
+
+cat("\nIntegrated variant-gene table:\n")
+cat("Rows:", nrow(integrated_variant_gene), "\n")
+cat("Columns:", ncol(integrated_variant_gene), "\n")
+cat("Unique variants:", uniqueN(integrated_variant_gene$rsID), "\n")
+cat("Unique genes:", uniqueN(integrated_variant_gene$gene), "\n")
+cat("Unique variant-gene pairs:",
+    uniqueN(integrated_variant_gene, by = c("rsID", "gene")), "\n")
+
+# Derive FDR-support indicators from adjusted meta-analysis p-values.
+
+integrated_variant_gene[
+  ,
+  fdr_supported_primary :=
+    !is.na(pval_meta_BH_primary) & pval_meta_BH_primary < 0.05
+]
+
+integrated_variant_gene[
+  ,
+  fdr_supported_full_CAD :=
+    !is.na(pval_meta_BH_full_CAD) & pval_meta_BH_full_CAD < 0.05
+]
+
+cat("\nFDR-supported variant-gene associations:\n")
+cat("Primary:",
+    sum(integrated_variant_gene$fdr_supported_primary), "\n")
+cat("Full-CAD sensitivity:",
+    sum(integrated_variant_gene$fdr_supported_full_CAD), "\n")
+
+cat("\nDistinct supported variants:\n")
+cat("Primary:",
+    uniqueN(integrated_variant_gene[
+      fdr_supported_primary == TRUE, rsID
+    ]), "\n")
+cat("Full-CAD sensitivity:",
+    uniqueN(integrated_variant_gene[
+      fdr_supported_full_CAD == TRUE, rsID
+    ]), "\n")
+
+# 10. Validate integrated variant-gene evidence -------------------------------
+
+cat("\nIntegrated variant-gene validation:\n")
+
+# Confirm dimensions and pair uniqueness.
+stopifnot(
+  nrow(integrated_variant_gene) == nrow(eqtl_regulatory),
+  uniqueN(integrated_variant_gene,
+          by = c("rsID", "gene")) == nrow(integrated_variant_gene),
+  !anyNA(integrated_variant_gene$rsID),
+  !anyNA(integrated_variant_gene$gene)
+)
+
+# Confirm all rows represent regulatory candidates with
+# observed eQTL associations.
+stopifnot(
+  all(integrated_variant_gene$eqtl_variant_present),
+  all(integrated_variant_gene$regulatory_overlap_class %chin%
+        candidate_classes)
+)
+
+# Confirm expected FDR-supported association totals.
+stopifnot(
+  sum(integrated_variant_gene$fdr_supported_primary) == 46L,
+  sum(integrated_variant_gene$fdr_supported_full_CAD) == 45L
+)
+
+# Confirm expected numbers of distinct FDR-supported variants.
+stopifnot(
+  uniqueN(integrated_variant_gene[
+    fdr_supported_primary == TRUE, rsID
+  ]) == 39L,
+  uniqueN(integrated_variant_gene[
+    fdr_supported_full_CAD == TRUE, rsID
+  ]) == 38L
+)
+
+cat("PASS: Pair uniqueness and identifiers.\n")
+cat("PASS: All rows have regulatory and eQTL evidence.\n")
+cat("PASS: Primary and sensitivity FDR totals.\n")
+
+cat("\nFDR-supported variant-gene associations:\n")
+cat("Primary:", sum(integrated_variant_gene$fdr_supported_primary), "\n")
+cat("Full-CAD sensitivity:",
+    sum(integrated_variant_gene$fdr_supported_full_CAD), "\n")
+
+# 11. Export integrated variant-gene evidence -------------------------------
+
+variant_gene_output <- file.path(
+  results_table_dir,
+  "integrated_variant_gene_evidence.tsv"
+)
+
+fwrite(
+  integrated_variant_gene,
+  variant_gene_output,
+  sep = "\t",
+  na = "NA"
+)
+
+cat("\nExported integrated variant-gene evidence:\n")
+cat(variant_gene_output, "\n")
 
