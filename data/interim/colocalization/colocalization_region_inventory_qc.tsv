@@ -1,0 +1,11 @@
+metric	value
+original_regions	127
+regions_with_gwas_summary	127
+regions_with_eqtl_coverage_record	127
+regions_with_matched_eqtl_variants	124
+regions_with_eqtl_association_records	124
+regions_with_credible_set_variants	118
+regions_with_incomplete_credible_set_reporting	9
+regions_with_gwas_chromosome_mismatch	0
+regions_with_multiple_gwas_chromosomes	0
+regions_with_gwas_markers_outside_source_interval	0

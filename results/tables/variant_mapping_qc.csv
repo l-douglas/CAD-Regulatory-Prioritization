@@ -1,0 +1,15 @@
+"Metric","Value"
+"Total credible-set records",1514
+"rsIDs submitted",1496
+"Position-based identifiers",18
+"Ensembl records retrieved",1494
+"rsIDs resolved directly",1491
+"rsIDs resolved through synonyms",3
+"rsIDs resolved through dbSNP merges",2
+"rsIDs with at least one genomic mapping or parsed position",1514
+"Unresolved rsIDs",0
+"rsIDs with multiple Ensembl genomic mappings",50
+"Total Ensembl genomic mapping records",1591
+"dbSNP genomic mapping records",2
+"Position identifiers parsed",18
+"Mappings not labeled GRCh37",0

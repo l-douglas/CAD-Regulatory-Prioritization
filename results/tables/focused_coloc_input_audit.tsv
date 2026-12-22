@@ -1,0 +1,8 @@
+candidate	gene_id	region_id	prioritization_tier	analysis_role	n_gwas_records	n_gwas_variants	n_eqtl_records	n_eqtl_variants	n_shared_variants	n_eqtl_valid_records	n_eqtl_invalid_records
+FHL3	ENSG00000183386	34	Strong	Primary	8908	8908	2012	2012	2012	2012	0
+LIPA	ENSG00000107798	284	Moderate	Primary	11094	11094	1972	1972	1972	1972	0
+FGD6	ENSG00000180263	540	Strong	Primary	10443	10443	2822	2822	2822	2822	0
+AC012568.1	ENSG00000259202	792	Strong	Primary	7276	7276	2208	2208	2208	2208	0
+AC016355.1	ENSG00000270964	792	Strong	Primary	7276	7276	1054	1054	1054	1054	0
+AC020908.3	ENSG00000269066	1064	Moderate	Exploratory	8308	8308	2500	2500	2500	2500	0
+HLA-C	ENSG00000204525	2011	Moderate	Primary	15914	15914	8781	8781	8781	8781	0
