@@ -2,15 +2,17 @@
 
 ## Project Status and Scope
 
-This repository contains the computational workflow and supporting outputs developed for an integrative analysis of coronary artery disease (CAD)-associated noncoding regulatory variants.
+## Project Status and Scope
 
-The workflow combines CAD fine-mapping data, endothelial ATAC-seq and H3K27ac regulatory annotations, coronary artery eQTL summary statistics, regional CAD GWAS associations, variant-mapping assessments, and exploratory candidate-level Bayesian colocalization analyses.
+This repository contains the computational workflow and supporting outputs developed for an integrative analysis of coronary artery disease (CAD)-associated noncoding regulatory variants and their potential target genes.
 
-The project has completed its primary data inventory, fine-mapping characterization, variant harmonization, and regulatory dataset characterization. CAD credible-set variants have also been integrated with coronary artery eQTL evidence, and regional GWAS/eQTL integration, dbSNP mapping and ambiguity assessment, genome-assembly harmonization assessment, and candidate-level colocalization analyses have been implemented. The colocalization pilot includes persistent candidate-level result and quality-control outputs.
+The completed workflow combines CAD fine-mapping data, endothelial ATAC-seq and H3K27ac regulatory annotations, coronary artery eQTL summary statistics, regional CAD GWAS associations, variant-mapping assessments, and Bayesian colocalization analyses. These evidence sources were integrated through a tiered prioritization framework to evaluate candidate variant–gene relationships.
 
-The current colocalization analysis evaluates four candidate genes and is exploratory. It is not intended to represent a comprehensive analysis of all CAD-associated regions or candidate genes. Although endothelial regulatory datasets have been characterized, systematic overlap-based annotation of CAD variants with regulatory intervals and integration of enhancer–gene predictions have not been completed. Consequently, a comprehensive tiered prioritization of variant–gene relationships remains a future step.
+The analysis characterized 1,514 CAD fine-mapped variants, identifying 172 with overlap in at least one endothelial regulatory annotation. A focused set of 20 candidate regulatory variants was subsequently selected for integrated assessment, yielding 410 candidate variant–gene relationships. These relationships were classified into four Strong, 31 Moderate, and 375 Weak prioritization categories based on the combined genetic, endothelial regulatory, and expression-based evidence.
 
-The repository includes source scripts, processed datasets, supporting quality-control summaries, selected figures, and project documentation. Large intermediate datasets and certain external source files are not included in the accompanying progress package; their locations and roles are documented where applicable.
+Focused Bayesian colocalization analyses were also performed for seven selected gene–region relationships to evaluate evidence for shared CAD and coronary artery eQTL signals. These analyses included sensitivity assessments across alternative shared-association prior settings and were used to refine the interpretation of selected candidates.
+
+The repository includes source scripts, processed datasets, supporting quality-control summaries, selected figures, and project documentation. Large intermediate datasets and certain external source files may not be included in the accompanying project package; their locations and roles are documented where applicable.
 
 The progress package excludes two large intermediate datasets that are retained in the full project archive:
 
@@ -110,6 +112,30 @@ These files are not required to review the documented workflow and are omitted t
 - **Status:** Complete; core regulatory data preparation with supporting QC.
 - **Description:** Evaluates peak counts, chromosome distributions, coordinate integrity, peak widths, MACS2 signal characteristics, pairwise overlap, genomic-coverage similarity, and summit correspondence. Constructs non-overlapping atomic genomic intervals with sample-support annotations and merges adjacent intervals sharing identical support patterns.
 - **Notes:** The four ChIP-seq samples are assigned to preparation groups, not biological conditions. Associated INPUT control metadata are provided for reference but the INPUT peak files are not incorporated into the downstream analysis. Coordinates are retained as one-based, closed genomic intervals.
+
+### `05_prepare_variant_overlap_inputs.R`
+- **Purpose:** Classify CAD credible-set variants by allele structure and prepare genomic coordinates for overlap with endothelial regulatory intervals.
+- **Input:** `data/processed/variant_mappings_grch37_primary.csv`.
+- **Output:** `data/processed/variant_overlap_input.tsv`.
+- **Status:** Complete; core variant-coordinate preparation and QC.
+- **Description:** Classifies mapped variants using Ensembl allele strings or explicit REF/ALT representations, distinguishing SNPs, MNVs, insertions, and deletions. Prepares overlap coordinates using variant-class-specific rules, including breakpoint representations for anchored and unanchored insertions. Preserves original mapped coordinates and records the method used to prepare each variant for overlap analysis.
+- **Notes:** Uses GRCh37 coordinates with one-based, closed interval conventions. Variants that cannot be assigned valid overlap coordinates are retained but marked as unresolved. Final validation confirms 1,514 unique variants, with 1,504 overlap-ready and 10 unresolved.
+
+### `06_annotate_regulatory_overlaps.R`
+- **Purpose:** Annotate CAD credible-set variants for overlap with TeloHAEC ATAC-seq and H3K27ac consensus intervals.
+- **Inputs:**
+  - `data/processed/variant_overlap_input.tsv`
+  - `data/processed/atac_consensus_intervals.tsv`
+  - `data/processed/h3k27ac_consensus_intervals.tsv`
+- **Outputs:**
+  - `results/tables/variant_atac_interval_overlaps.tsv`
+  - `results/tables/variant_h3k27ac_interval_overlaps.tsv`
+  - `results/tables/variant_regulatory_overlap_summary.tsv`
+  - `results/tables/regulatory_overlap_qc.tsv`
+- **Dependencies:** `data.table`.
+- **Status:** Complete; core regulatory overlap annotation and QC.
+- **Description:** Intersects overlap-ready CAD variants with ATAC-seq and H3K27ac consensus intervals, separately handling ordinary reference intervals and insertion breakpoints. Summarizes interval matches and per-sample support, including support across the two sample preparation groups. Combines the results into a unified variant-level summary that distinguishes variants overlapping both datasets, either dataset alone, neither dataset, and variants that could not be evaluated.
+- **Notes:** Retains all 1,514 CAD variants in the unified summary, distinguishing zero observed overlap from unresolved coordinates. Final QC reconciles 119 variants with ATAC-seq overlap, 116 with H3K27ac overlap, and 63 with overlap in both datasets. Sample groups represent preparation groups rather than biological conditions.
 
 ## 04 - Variant-Gene Linking
 
@@ -361,3 +387,105 @@ Directory: `data/interim/colocalization/variant_mapping/bulk_vcf_annotation_prod
   - `results/tables/coloc_prior_sensitivity.tsv` — posterior probability results across the tested `p12` values.
   - `results/tables/coloc_candidate_qc.tsv` — candidate-level input and analysis quality-control summaries.
 - **Interpretation:** This is an exploratory pilot of the Bayesian colocalization workflow involving TCF21, JUND, PTX3, and ITGA2. Posterior probabilities are conditional on the selected variants, input summary statistics, sample-size assumptions, and prior probabilities. The `p12` sensitivity analysis evaluates the effect of varying the shared-variant prior while holding the other priors constant. The four candidates do not represent a comprehensive colocalization assessment across all CAD-associated regions and genes.
+
+### `09_coloc_prioritized_candidates.R`
+- **Purpose:** Perform focused Bayesian colocalization analyses for selected prioritized CAD variant–gene relationships and assess sensitivity to shared-association prior assumptions.
+- **Inputs:**
+  - `results/tables/regulatory_variant_gene_prioritization.tsv`
+  - `data/interim/aragam_regional_gwas/aragam_cad_gwas_regional_associations.csv`
+  - `data/interim/colocalization/coloc_ready_associations.tsv`
+- **Outputs:**
+  - `results/tables/focused_coloc_candidate_summary.tsv`
+  - `results/tables/focused_coloc_prior_sensitivity.tsv`
+  - `results/tables/focused_coloc_candidate_qc.tsv`
+  - `results/tables/focused_coloc_input_audit.tsv`
+  - `results/tables/focused_coloc_variant_results.tsv`
+- **Dependencies:** `data.table` and `coloc`.
+- **Status:** Complete; focused colocalization analysis and prior-sensitivity assessment.
+- **Description:** Selects seven candidate gene–region relationships from the integrated prioritization results (six primary and one exploratory) and performs candidate-specific `coloc.abf` analyses using shared GWAS and coronary artery eQTL variants. Evaluates input coverage, marker identifiers, allele representation, allele frequencies, minor allele frequencies, and association statistics before analysis. Repeats each analysis across three shared-association prior settings.
+- **Notes:** These analyses represent focused follow-up of prioritized candidate relationships rather than genome-wide colocalization. The primary analysis uses `p1 = p2 = 1e-4` and `p12 = 1e-5`; sensitivity analyses use `p12` values of `1e-6`, `1e-5`, and `5e-5`. The AC020908.3 candidate is exploratory and should be interpreted accordingly.
+
+## 06. Prioritization
+
+### `01_characterize_finemapping_evidence.R`
+- **Purpose:** Characterize fine-mapping posterior probability evidence among CAD-associated variants and assess its distribution across regulatory-overlap classes and FGWAS regions.
+- **Inputs:**
+  - `data/processed/credible_sets_clean.csv`
+  - `results/tables/variant_regulatory_overlap_summary.tsv`
+- **Outputs:** Console summaries of overall PPA distributions, PPA distributions by regulatory-overlap class, PPA threshold counts, regional fine-mapping evidence, and high-PPA regulatory candidates.
+- **Dependencies:** `data.table`.
+- **Status:** Complete; fine-mapping evidence characterization.
+- **Description:** Combines CAD credible-set variants with regulatory-overlap annotations to summarize posterior probability of association (PPA) across regulatory classes and genomic regions. Identifies regions containing high-PPA regulatory candidates and examines their sample-level ATAC-seq and H3K27ac support.
+- **Notes:** Uses all 1,514 credible-set variants, distinguishing variants with no regulatory overlap from those whose regulatory status was not evaluated. This script is primarily exploratory and does not export a standalone results table.
+
+### `02_characterize_eqtl_evidence.R`
+- **Purpose:** Characterize coronary artery eQTL evidence for CAD-associated regulatory-overlap variants and identify statistically supported variant–gene relationships.
+- **Inputs:**
+  - `results/tables/cad_eqtl_association_matches.csv`
+  - `results/tables/variant_regulatory_overlap_summary.tsv`
+- **Outputs:**
+  - `results/tables/regulatory_candidate_fdr_supported_eqtls.tsv`
+- **Dependencies:** `data.table`.
+- **Status:** Complete; eQTL evidence characterization and FDR assessment.
+- **Description:** Evaluates eQTL association coverage among regulatory-overlap candidates, summarizes association significance and effect sizes, and characterizes variant–gene relationship coverage across regulatory classes. Applies Benjamini–Hochberg (BH) adjustment to meta-analysis p-values using two adjustment scopes: nonmissing p-values among all CAD-matched associations (primary) and the full CAD-matched association family (sensitivity). Exports primary FDR-supported variant–gene associations for subsequent candidate assessment.
+- **Notes:** The exported table contains associations with primary BH-adjusted p-values below 0.05. The full-family adjustment is retained as a sensitivity measure to assess the robustness of these associations.
+
+### `03_integrate_variant_gene_evidence.R`
+- **Purpose:** Integrate CAD fine-mapping, endothelial regulatory overlap, and coronary artery eQTL evidence to characterize regulatory variants and variant–gene relationships.
+- **Inputs:**
+  - `results/tables/variant_regulatory_overlap_summary.tsv`
+  - `results/tables/cad_eqtl_association_matches.csv`
+  - `data/processed/credible_sets_clean.csv`
+  - `results/tables/regulatory_candidate_fdr_supported_eqtls.tsv`
+- **Outputs:** Console summaries and exploratory candidate-level analyses; no primary results tables are exported.
+- **Dependencies:** `data.table`.
+- **Status:** Complete; exploratory evidence integration and validation.
+- **Description:** Reproduces and validates the primary and full-CAD sensitivity BH adjustments, summarizes eQTL evidence at the variant and variant–gene levels, and combines fine-mapping, regulatory, and expression evidence. Identifies high-priority FGWAS regions containing at least one regulatory-overlap variant with PPA ≥0.50, then characterizes all regulatory candidates within those regions. Includes additional inspection of selected variant–gene relationships and colocalization inputs.
+- **Notes:** Identifies 11 high-priority regions containing 18 regulatory candidates. These are regional candidates, not the final 20-variant prioritization set. This script is exploratory and does not export the integrated evidence tables used in the final workflow.
+
+### `04_build_integrated_evidence_tables.R`
+- **Purpose:** Generate integrated variant-level and variant–gene-level evidence tables combining CAD fine-mapping, endothelial regulatory overlap, and coronary artery eQTL evidence.
+- **Inputs:**
+  - `results/tables/variant_regulatory_overlap_summary.tsv`
+  - `results/tables/cad_eqtl_association_matches.csv`
+- **Outputs:**
+  - `results/tables/integrated_variant_evidence.tsv`
+  - `results/tables/integrated_variant_gene_evidence.tsv`
+- **Dependencies:** `data.table`.
+- **Status:** Complete; production integration of variant-level and variant–gene-level evidence.
+- **Description:** Recalculates primary and full-CAD sensitivity BH-adjusted eQTL p-values, summarizes eQTL coverage and FDR-supported associations by variant, and integrates these results with regulatory annotations. Produces a variant-level table retaining all CAD credible-set variants and a variant–gene-level table containing eQTL associations for regulatory-overlap candidates. Includes validation of variant and variant–gene identifiers, evidence coverage, and FDR-supported association counts.
+- **Notes:** The variant-level table retains all 1,514 CAD credible-set variants, including those without eQTL associations. The variant–gene-level table is restricted to regulatory-overlap candidates with observed eQTL associations. Primary FDR support is based on BH-adjusted p-values below 0.05, with full-CAD adjustment retained as a sensitivity measure.
+
+### `05_prioritize_regulatory_candidates.R`
+- **Purpose:** Characterize and prioritize CAD regulatory variant candidates using integrated genetic, endothelial regulatory, and coronary artery eQTL evidence.
+- **Inputs:**
+  - `results/tables/integrated_variant_evidence.tsv`
+  - `results/tables/integrated_variant_gene_evidence.tsv`
+- **Outputs:**
+  - `results/tables/regulatory_variant_gene_prioritization.tsv`
+- **Dependencies:** `data.table`.
+- **Status:** Complete; integrated evidence classification and candidate prioritization.
+- **Description:** Defines a focused set of regulatory candidates requiring overlap with both ATAC-seq and H3K27ac datasets, ATAC-seq support in both sample groups, and H3K27ac support in at least one group. Applies a PPA threshold of ≥0.10 to identify 20 expanded candidates. Classifies genetic, endothelial regulatory, and target-gene evidence as Strong, Moderate, Weak, or Unavailable, as appropriate. Integrates these evidence dimensions at the variant–gene level and assigns prioritization tiers based on evidence convergence. Exports a consolidated table containing evidence classifications, association statistics, FDR support, and prioritization rationale.
+- **Notes:** Genetic evidence categories use PPA thresholds of ≥0.50 (Strong) and ≥0.10 to <0.50 (Moderate). Endothelial regulatory evidence reflects ATAC-seq and H3K27ac overlap and support across the two sample groups. Target-gene evidence is Strong when the meta-analysis association passes primary BH FDR <0.05, Moderate for nominally significant associations (p<0.05) that do not pass primary FDR, Weak for available nonsignificant associations, and Unavailable when no usable meta-analysis p-value is available. These are operational evidence categories for this candidate set, not universal biological cutoffs. Prioritization uses convergence across evidence dimensions rather than an additive numerical score.
+
+## 07 Figures
+
+### `01_generate_figure1.R`
+- **Purpose:** Generates a two-panel figure summarizing regulatory overlap among CAD fine-mapped variants and the PPA distribution among variants with regulatory overlap.
+- **Input:** `results/tables/variant_regulatory_overlap_summary.tsv`
+- **Outputs:**
+  - `results/figures/Figure1_regulatory_overlap_PPA.png`
+  - `results/figures/Figure1_regulatory_overlap_PPA.pdf`
+- **Dependencies:** `data.table`, `ggplot2`, `patchwork`, `scales`
+- **Status:** Complete.
+- **Description:** Calculates regulatory-overlap category counts and PPA distributions directly from the regulatory overlap summary. Distinguishes variants not evaluated for regulatory overlap from those with no observed overlap and validates calculated counts against expected results.
+
+### `02_generate_colocalization_heatmap.R`
+- **Purpose:** Generates a two-panel heatmap showing posterior support for distinct (H3) and shared (H4) causal-variant hypotheses across the focused colocalization prior-sensitivity analyses.
+- **Input:** `results/tables/focused_coloc_prior_sensitivity.tsv`
+- **Outputs:**
+  - `results/figures/Figure2_colocalization_heatmap.png`
+  - `results/figures/Figure2_colocalization_heatmap.pdf`
+- **Dependencies:** `data.table`, `ggplot2`, `viridis`
+- **Status:** Complete.
+- **Description:** Visualizes PP.H3 and PP.H4 across seven focused candidate gene–region relationships and three shared-association prior settings (p12 = 1e-6, 1e-5, and 5e-5). Preserves the exploratory designation for AC020908.3 when available in the input.
